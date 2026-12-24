@@ -23,8 +23,8 @@ fn handmade_trajectory_matches_design() {
             fixture::indirect_exchange(&s).iter().zip(expected).enumerate()
         {
             let out = w.settle(r as u64 + 1, &script.pairs, &script.actions).unwrap();
-            for g in 0..4 {
-                assert_eq!(w.held()[idx(g)].kind, ItemKind(held[g]), "轮 {} 组 {g}", r + 1);
+            for (g, kind) in held.into_iter().enumerate() {
+                assert_eq!(w.held()[idx(g)].kind, ItemKind(kind), "轮 {} 组 {g}", r + 1);
             }
             let got: Vec<usize> = (0..out.consumed.len()).filter(|&i| out.consumed[i]).collect();
             assert_eq!(got, eaters);

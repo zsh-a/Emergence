@@ -147,6 +147,7 @@ fn request_inspection(mut bridge: ResMut<Bridge>, selection: Res<Selection>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     mut contexts: EguiContexts,
     bridge: Res<Bridge>,

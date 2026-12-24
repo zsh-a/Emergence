@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # 手动触发时额外检查 Windows 与 macOS，避免日常提交消耗高倍率额度
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  headless:
+    name: 核心与 CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PACKAGES: -p emergence-core -p emergence-learning -p emergence-runtime -p emergence-cli
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: 格式
+        run: cargo fmt --all --check
+      - name: CLI 依赖树不含图形组件
+        run: |
+          tree=$(cargo tree --locked -p emergence-cli --prefix none)
+          if grep -E '^(bevy|egui|wgpu|winit)' <<< "$tree"; then
+            echo "::error::CLI 不应依赖图形组件"
+            exit 1
+          fi
+      - name: Clippy
+        run: cargo clippy --locked $PACKAGES --all-targets -- -D warnings
+      - name: 测试
+        run: cargo test --locked $PACKAGES
+      - name: 压缩日志格式
+        run: cargo test --locked -p emergence-runtime --features compress --test storage
+      - name: 手工轨迹
+        run: cargo run --locked -p emergence-cli -- fixture
+
+  viewer:
+    name: 桌面端
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: 系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --locked -p emergence-viewer --all-targets -- -D warnings
+
+  platforms:
+    name: 跨平台（${{ matrix.os }}）
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: 测试
+        run: cargo test --locked -p emergence-core -p emergence-learning -p emergence-runtime
+      - name: 桌面端编译检查
+        run: cargo check --locked -p emergence-viewer
