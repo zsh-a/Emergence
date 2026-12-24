@@ -1,0 +1,9 @@
+/target
+/runs
+
+# Ruflo CLI 运行时状态
+/.claude-flow
+/.swarm
+
+# 本机 Claude Code 设置
+/.claude/settings.local.json
