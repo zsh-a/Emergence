@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/learning", "crates/runtime", "apps/cli", "apps/viewer"]
+default-members = ["apps/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+emergence-core = { path = "crates/core" }
+emergence-learning = { path = "crates/learning" }
+emergence-runtime = { path = "crates/runtime" }
+arc-swap = "1"
+bevy = "0.20"
+bevy_egui = "=0.43.2"
+burn = { version = "=0.22.1", default-features = false, features = ["std", "ndarray"] }
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+criterion = { version = "0.7", default-features = false }
+crossbeam-channel = "0.5"
+fs4 = "0.13"
+postcard = { version = "1", features = ["alloc"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
+rand_chacha = "0.9"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zstd = "0.13"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# 模拟本身在 dev 构建里也要跑得动
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

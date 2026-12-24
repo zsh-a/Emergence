@@ -1,0 +1,96 @@
+//! 无界面命令行：单次运行、批量评估、归档验证与追溯。
+
+mod bench;
+mod commands;
+
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(name = "emergence-cli", version, about = "Emergence E01 无界面实验工具")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// 训练一个世界并保存完整日志，可接着运行冻结评估分支
+    Run {
+        #[arg(long, default_value = "config/e01.toml")]
+        config: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// 训练轮数，默认取配置
+        #[arg(long)]
+        rounds: Option<u64>,
+        #[arg(long, default_value = "runs")]
+        out: PathBuf,
+        /// 训练后从同一状态分支，冻结参数再运行若干轮
+        #[arg(long, default_value_t = 0)]
+        eval_rounds: u64,
+    },
+    /// 多种子训练、冻结评估与配对比较
+    Batch {
+        #[arg(long, default_value = "config/e01.toml")]
+        config: PathBuf,
+        /// 使用锁定的报告种子，默认只用调试种子
+        #[arg(long)]
+        report: bool,
+        /// 同时运行单因素消融
+        #[arg(long)]
+        ablations: bool,
+        /// 并发世界数，默认等于逻辑核数
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+        #[arg(long, default_value = "runs")]
+        out: PathBuf,
+    },
+    /// 校验归档并逐轮重演比对
+    Verify { run: PathBuf },
+    /// 回溯一次消费的取得链，或追踪一件物品
+    Trace {
+        run: PathBuf,
+        /// 居民编号
+        #[arg(long)]
+        agent: Option<u32>,
+        /// 从该轮起寻找
+        #[arg(long, default_value_t = 1)]
+        from: u64,
+        /// 至少包含几次中转
+        #[arg(long, default_value_t = 1)]
+        min_relays: usize,
+        /// 改为追踪某个物品批次
+        #[arg(long)]
+        batch: Option<u64>,
+    },
+    /// 逐步打印第 3.2 节的手工轨迹与资格迹数值
+    Fixture {
+        #[arg(long, default_value = "config/e01.toml")]
+        config: PathBuf,
+    },
+    /// 测量整轮墙钟耗时、日志开销与暂停确认时延
+    Bench {
+        #[arg(long, default_value = "config/e01.toml")]
+        config: PathBuf,
+        #[arg(long, default_value_t = 20000)]
+        rounds: u64,
+    },
+}
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .init();
+    match commands::dispatch(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("错误：{e}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,36 @@
+[package]
+name = "emergence-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+emergence-core.workspace = true
+emergence-learning.workspace = true
+arc-swap.workspace = true
+crc32fast.workspace = true
+crossbeam-channel.workspace = true
+fs4.workspace = true
+postcard.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tracing.workspace = true
+zstd = { workspace = true, optional = true }
+
+[dev-dependencies]
+criterion.workspace = true
+tempfile.workspace = true
+
+[features]
+default = []
+compress = ["dep:zstd"]
+learn-cuda = ["emergence-learning/learn-cuda"]
+learn-wgpu = ["emergence-learning/learn-wgpu"]
+
+[[bench]]
+name = "round"
+harness = false

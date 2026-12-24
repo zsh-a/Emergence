@@ -1,0 +1,18 @@
+[package]
+name = "emergence-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+emergence-runtime.workspace = true
+clap.workspace = true
+rayon.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+default = []
+compress = ["emergence-runtime/compress"]
+learn-cuda = ["emergence-runtime/learn-cuda"]
+learn-wgpu = ["emergence-runtime/learn-wgpu"]

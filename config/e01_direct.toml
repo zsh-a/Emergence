@@ -1,0 +1,43 @@
+# E01 正向对照｜两组直接互补，验证实现能否学会简单交换。
+[world]
+scenario = "E01_direct"
+groups = 2
+agents_per_group = 6
+inventory_capacity = 1
+matching = "random_perfect"
+exchange = "bilateral_1_for_1"
+auto_consume = true
+replenish_on_consumption = true
+
+[learning]
+framework = "burn"
+backend = "ndarray"
+dtype = "f32"
+
+[policy]
+kind = "independent_sarsa_lambda"
+alpha = 0.10
+gamma_per_round = 0.95
+lambda = 0.80
+trace = "accumulating"
+q_init = 0.0
+tie_break = "uniform"
+epsilon_start = 0.30
+epsilon_end = 0.05
+epsilon_linear_decay_rounds = 15000
+
+[experiment]
+training_rounds = 20000
+pilot_seeds = [0, 1, 2, 3, 4]
+report_seed_start = 100
+report_seed_count = 30
+evaluation_streams = 5
+evaluation_rounds = 2000
+evaluation_epsilon = 0.0
+chain_window = 20
+chain_window_sensitivity = [10, 40]
+snapshot_interval_interactive = 100
+
+[recording]
+# entries：逐表项；scalars：只记 TD 标量，表项按需重演；none：全部按需重演
+learning_detail = "entries"
