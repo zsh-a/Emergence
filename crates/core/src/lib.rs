@@ -3,12 +3,15 @@
 //! 本包不知道学习算法、界面或磁盘格式。环境只判断“做得到什么”，
 //! 从不评价“值不值得做”。
 
+pub mod delivery;
+pub mod division;
 pub mod event;
 pub mod fixture;
 pub mod ids;
 pub mod policy;
 pub mod rng;
 pub mod scenario;
+pub mod tabular;
 pub mod world;
 
 pub use event::{Event, EventKind};

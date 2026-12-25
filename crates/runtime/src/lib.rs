@@ -16,6 +16,7 @@ pub mod run;
 mod session;
 pub mod sim;
 pub mod storage;
+pub mod study;
 pub mod view;
 pub mod writer;
 

@@ -1,4 +1,4 @@
-use crate::Command;
+use crate::{Command, study};
 use emergence_runtime::chain::{self, Chain};
 use emergence_runtime::config::Config;
 use emergence_runtime::core::{AgentId, BatchId, EventKind, ItemKind};
@@ -7,6 +7,7 @@ use emergence_runtime::recorder::Recorder;
 use emergence_runtime::run::{self, Change, RunSetup};
 use emergence_runtime::sim::{RoundRecord, Simulation};
 use emergence_runtime::storage::{self, RunDir};
+use emergence_runtime::study::{StudyConfig, store};
 use emergence_runtime::writer::{Faults, LogWriter};
 use emergence_runtime::{Result, RuntimeError, archive, report};
 use std::path::{Path, PathBuf};
@@ -16,12 +17,19 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub fn dispatch(command: Command) -> Result<()> {
     match command {
         Command::Run { config, seed, rounds, out, eval_rounds } => {
+            if StudyConfig::handles(&config)? {
+                return study::run(&config, seed, rounds, eval_rounds, &out);
+            }
             single(&config, seed, rounds, &out, eval_rounds)
         }
         Command::Batch { config, report, ablations, jobs, out } => {
             batch(&config, report, ablations, jobs, &out)
         }
+        Command::Verify { run } if store::is_study(&run) => study::verify(&run),
         Command::Verify { run } => verify(&run),
+        Command::Trace { run, agent, from, .. } if store::is_study(&run) => {
+            study::trace(&run, agent.map(AgentId), from)
+        }
         Command::Trace { run, agent, from, min_relays, batch } => match batch {
             Some(b) => journey(&run, BatchId(b)),
             None => trace(&run, agent.map(AgentId), from, min_relays),
@@ -72,12 +80,20 @@ fn single(
 }
 
 fn batch(config: &Path, locked: bool, ablations: bool, jobs: usize, out: &Path) -> Result<()> {
-    let config = Config::load(config)?;
-    let seeds = if locked { config.report_seeds() } else { config.experiment.pilot_seeds.clone() };
+    let is_study = StudyConfig::handles(config)?;
     let pool = rayon_pool(jobs)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let name = if locked { "report" } else { "pilot" };
     let dir = out.join(format!("batch-{name}-{stamp:x}"));
+    if is_study {
+        std::fs::create_dir_all(&dir).map_err(|source| RuntimeError::Io {
+            context: format!("创建 {}", dir.display()),
+            source,
+        })?;
+        return study::batch(config, locked, ablations, &pool, &dir);
+    }
+    let config = Config::load(config)?;
+    let seeds = if locked { config.report_seeds() } else { config.experiment.pilot_seeds.clone() };
     let checkpoints = dir.join("checkpoints");
     std::fs::create_dir_all(&checkpoints).map_err(|source| RuntimeError::Io {
         context: format!("创建 {}", dir.display()),

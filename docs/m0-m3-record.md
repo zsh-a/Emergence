@@ -62,7 +62,7 @@ cargo build --release --locked -p emergence-cli --features learn-cuda
 
 release，E01，12 人：无日志约 3.8 万轮/秒，完整日志约 2.1 万轮/秒、每轮约 4.7 KB，暂停确认中位 66 µs。
 
-每次学习更新的耗时（含设备同步，已剔除预热）：
+每次学习更新的耗时（含设备同步，已剔除预热）。M4 优化了 CPU 路径，最新数据见 [M4 记录](m4-record.md#工程)：
 
 | 居民 | NdArray CPU | CUDA 4090 |
 |---:|---:|---:|

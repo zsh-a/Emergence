@@ -1,0 +1,36 @@
+# E02｜分工是否值得。设计稿 5.1 节的起始参数。
+[world]
+scenario = "E02_division"
+agents = 24
+# 前一半人（食物, 燃料）的效率；后一半人相反
+efficiency = [1.5, 1.0]
+skill = true
+exchange = true
+# 相遇延续两个时段，搭档可回应上一时段的报价
+reply = false
+
+[learning]
+framework = "burn"
+backend = "ndarray"
+dtype = "f32"
+
+# 学习参数由调试种子上的能力检验选定，不参考分工或合作指标，见 docs/m4-record.md
+[policy]
+alpha = 0.10
+half_life_ticks = 8.0
+lambda = 0.80
+# 未试过的动作按每时段这么多回报估值，折算成 Q 初值
+optimism_per_tick = 1.0
+epsilon_start = 0.30
+epsilon_end = 0.05
+epsilon_linear_decay_ticks = 45000
+
+[experiment]
+# 12 时段为一天
+training_ticks = 60000
+pilot_seeds = [0, 1, 2, 3, 4]
+report_seed_start = 100
+report_seed_count = 30
+evaluation_streams = 5
+evaluation_ticks = 2400
+evaluation_epsilon = 0.0

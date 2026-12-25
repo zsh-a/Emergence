@@ -2,13 +2,18 @@
 
 mod bench;
 mod commands;
+mod study;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "emergence-cli", version, about = "Emergence E01 无界面实验工具")]
+#[command(
+    name = "emergence-cli",
+    version,
+    about = "Emergence 无界面实验工具，场景由配置决定（E01～E03）"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -22,7 +27,7 @@ pub enum Command {
         config: PathBuf,
         #[arg(long, default_value_t = 0)]
         seed: u64,
-        /// 训练轮数，默认取配置
+        /// 训练轮数（E02、E03 为时段数），默认取配置
         #[arg(long)]
         rounds: Option<u64>,
         #[arg(long, default_value = "runs")]

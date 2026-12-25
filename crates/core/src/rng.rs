@@ -16,6 +16,8 @@ pub enum Purpose {
     Policy = 2,
     Evaluation = 3,
     Bootstrap = 4,
+    /// 多人争用同一对象时的抽签。
+    Conflict = 5,
 }
 
 pub struct PrivateRng(ChaCha8Rng);

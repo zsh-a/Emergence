@@ -5,10 +5,13 @@
 mod backend;
 mod baseline;
 mod sarsa;
+mod table;
+mod tabular;
 
 pub use backend::{BURN_VERSION, BackendKind};
 pub use baseline::{Myopic, UniformRandom};
 pub use sarsa::{BurnSarsa, SarsaConfig};
+pub use tabular::TabularSarsa;
 
 use emergence_core::{AgentId, BatchPolicy, PolicyError, PolicySnapshot};
 use serde::{Deserialize, Serialize};

@@ -289,7 +289,8 @@ fn write_failure_pauses_and_recovers() {
         if s.view().storage_error.is_some() {
             ok(&mut s, Op::RetryStorage);
         }
-        s.view().storage_error.is_none()
+        // 重试会先清除错误标记，只有新数据落盘才说明写入真的恢复
+        s.view().storage_error.is_none() && s.view().durable_round > 150
     });
     let end = ok(&mut s, Op::Step(20));
     ok(&mut s, Op::Pause);

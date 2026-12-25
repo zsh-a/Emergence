@@ -1,0 +1,35 @@
+# E03｜延迟交付与长期合作。设计稿 5.2 节的最小场景。
+[world]
+scenario = "E03_delivery"
+agents = 12
+solo_yield = 1
+anonymous = false
+forced_partner = false
+promises = true
+enforced = false
+
+[learning]
+framework = "burn"
+backend = "ndarray"
+dtype = "f32"
+
+# 学习参数由调试种子上的能力检验选定，不参考分工或合作指标，见 docs/m4-record.md
+[policy]
+alpha = 0.03
+half_life_ticks = 30.0
+lambda = 0.80
+# 未试过的动作按每时段这么多回报估值，折算成 Q 初值
+optimism_per_tick = 0.5
+epsilon_start = 0.30
+epsilon_end = 0.05
+epsilon_linear_decay_ticks = 135000
+
+[experiment]
+# 3 时段为一个周期
+training_ticks = 180000
+pilot_seeds = [0, 1, 2, 3, 4]
+report_seed_start = 100
+report_seed_count = 30
+evaluation_streams = 5
+evaluation_ticks = 6000
+evaluation_epsilon = 0.0
