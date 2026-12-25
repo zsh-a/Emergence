@@ -118,10 +118,16 @@ fn raise(
     record: Res<Record>,
     kit: Res<Kit>,
     tints: Res<Tints>,
+    old: Query<Entity, With<Lamp>>,
     mut spots: Local<HashSet<[u8; 2]>>,
-    mut seen: Local<usize>,
+    mut seen: Local<(usize, usize)>,
 ) {
-    for pos in record.trades(*seen..record.frames.len()) {
+    if seen.0 != record.run {
+        old.iter().for_each(|e| commands.entity(e).despawn());
+        spots.clear();
+        *seen = (record.run, 0);
+    }
+    for pos in record.trades(seen.1..record.frames.len()) {
         if !spots.insert(pos) {
             continue;
         }
@@ -158,7 +164,7 @@ fn raise(
                 ));
             });
     }
-    *seen = record.frames.len();
+    seen.1 = record.frames.len();
 }
 
 /// 只在显示的时段变化时，让物件与那一帧一致。
@@ -173,13 +179,13 @@ fn sync(
     mut posts: Query<(&Lamp, &mut Grow), Without<Bulb>>,
     mut bulbs: Query<(&Bulb, Option<&mut Grow>, Option<&mut Glow>)>,
     mut things: Local<HashMap<Thing, Entity>>,
-    mut done: Local<Option<usize>>,
+    mut done: Local<Option<(usize, usize)>>,
 ) {
     let now = clock.shown();
-    if *done == Some(now) {
+    if *done == Some((record.run, now)) {
         return;
     }
-    *done = Some(now);
+    *done = Some((record.run, now));
     let frame = &record.frames[now];
     ground.repaint(&mut meshes, &Footprints::new(&record, now));
 

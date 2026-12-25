@@ -7,6 +7,7 @@ use crate::panel::{self, PANEL_WIDTH};
 use crate::people::Staging;
 use crate::record::{Deed, Event, GOODS, HUNGRY, Record};
 use crate::timeline;
+use crate::trial;
 use crate::view::{Clock, Daylight, Rig, SPEEDS, Selected, WALK};
 use bevy::prelude::{
     App, Camera, Camera3d, GlobalTransform, Local, Plugin, Res, ResMut, Result, Single, Vec3, With,
@@ -162,10 +163,20 @@ fn draw(
             label(ui, p - vec2(0.0, 28.0), &format!("{id} 号"), fill, ink);
         }
     }
-    heading(ui, &record, &clock, front, rig.closeness());
+    if record.famine.is_some() {
+        trial::heading(ui, &record, &clock, front, rig.closeness());
+    } else {
+        heading(ui, &record, &clock, front, rig.closeness());
+    }
     timeline::show(ui, &record, &mut clock, front, day, rig.closeness());
-    if live.is_some() {
-        hand::buttons(ui, &mut hand, &mut clock);
+    if let Some(live) = &mut live {
+        let top = if record.famine.is_some() { 164.0 } else { 138.0 };
+        if live.over() {
+            hand.ready = None;
+        } else {
+            hand::buttons(ui, &mut hand, &mut clock, top, live.packs());
+        }
+        trial::controls(ui, live, &record, &clock, top);
     }
     rig.covered = 0.0;
     if let Some(id) = selected.0 {
@@ -247,7 +258,7 @@ fn tags(ui: &Ui, record: &Record, clock: &Clock, project: &impl Fn(Vec3) -> Opti
 }
 
 /// 空碗：正在挨饿。
-fn bowl(ui: &Ui, c: Pos2) {
+pub fn bowl(ui: &Ui, c: Pos2) {
     ui.painter().circle_filled(c, 9.0, PAPER);
     let rim = (0..=8).map(|i| {
         let a = i as f32 / 8.0 * std::f32::consts::PI;

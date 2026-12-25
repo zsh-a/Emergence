@@ -15,6 +15,9 @@ pub struct Hand {
     note: Option<&'static str>,
 }
 
+/// 左侧按钮的宽度
+pub const WIDTH: f32 = 204.0;
+
 pub struct HandPlugin;
 
 impl Plugin for HandPlugin {
@@ -23,8 +26,10 @@ impl Plugin for HandPlugin {
     }
 }
 
-const DEEDS: [(Deed, &str, &str); 2] =
-    [(Deed::Wither, "让麦田枯掉", "点一片麦田"), (Deed::Sow, "种一片麦田", "点一处空地")];
+const DEEDS: [(Deed, &str, &str); 2] = [
+    (Deed::Sow, "种一片麦田", "点一处空地，越红离麦田越远"),
+    (Deed::Wither, "让麦田枯掉", "点一片麦田"),
+];
 
 /// 鼠标指着哪一格；指着海时没有。
 pub fn cell(camera: &Camera, eye: &GlobalTransform, at: Pos2) -> Option<[u8; 2]> {
@@ -43,10 +48,17 @@ fn ground(from: Vec3, along: Vec3) -> Option<[u8; 2]> {
     Some([on(hit.x)?, on(hit.z)?])
 }
 
-/// 左侧的两个按钮。
-pub fn buttons(ui: &mut Ui, hand: &mut Hand, clock: &mut Clock) {
-    for (i, (deed, name, hint)) in DEEDS.into_iter().enumerate() {
-        let r = Rect::from_min_size(pos2(36.0, 138.0 + i as f32 * 54.0), vec2(158.0, 46.0));
+/// 左侧从 `top` 往下的动作按钮。荒年里只能种，`packs` 是剩下的份数。
+pub fn buttons(ui: &mut Ui, hand: &mut Hand, clock: &mut Clock, top: f32, packs: Option<usize>) {
+    let deeds = if packs.is_some() { &DEEDS[..1] } else { &DEEDS[..] };
+    for (i, &(deed, name, hint)) in deeds.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(36.0, top + i as f32 * 54.0), vec2(WIDTH, 46.0));
+        if packs == Some(0) {
+            ui.painter().rect_filled(r, 12.0, PAPER.gamma_multiply(0.6));
+            text(ui, r.center(), Align2::CENTER_CENTER, "麦种用完了", 16.0, INK);
+            hand.ready = None;
+            continue;
+        }
         let press = ui.interact(r, ui.id().with(name), Sense::click());
         let on = hand.ready == Some(deed);
         let (fill, ink) = if on { (INK, PAPER) } else { (PAPER, INK) };
@@ -54,8 +66,9 @@ pub fn buttons(ui: &mut Ui, hand: &mut Hand, clock: &mut Clock) {
         if press.hovered() && !on {
             ui.painter().rect_stroke(r, 12.0, Stroke::new(2.0, INK), egui::StrokeKind::Inside);
         }
+        let label = packs.map_or(name.into(), |n| format!("{name}，剩 {n} 份"));
         stalk(ui, pos2(r.left() + 24.0, r.center().y), deed);
-        text(ui, pos2(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, name, 16.0, ink);
+        text(ui, pos2(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, &label, 16.0, ink);
         if press.clicked() {
             hand.note = None;
             hand.ready = (!on).then_some(deed);
@@ -91,6 +104,17 @@ pub fn stalk(ui: &Ui, c: Pos2, deed: Deed) {
     }
 }
 
+/// 每一格离此刻最近的麦田有几步。
+fn distances(record: &Record) -> impl Iterator<Item = ([u8; 2], u32)> {
+    let now = record.last();
+    let fields: Vec<_> =
+        record.sites.iter().filter(|s| s.good == 0 && s.alive(now)).map(|s| s.pos).collect();
+    (0..16u8).flat_map(|x| (0..16u8).map(move |y| [x, y])).map(move |[x, y]| {
+        let far = fields.iter().map(|f| u32::from(x.abs_diff(f[0])) + u32::from(y.abs_diff(f[1])));
+        ([x, y], far.min().unwrap_or(u32::MAX))
+    })
+}
+
 /// 准备动手时：高亮会受影响的格子，点下去就生效。
 #[allow(clippy::too_many_arguments)]
 pub fn point(
@@ -104,17 +128,27 @@ pub fn point(
     project: &impl Fn(Vec3) -> Option<Pos2>,
 ) {
     let Some(deed) = hand.ready else { return };
+    let tile = |[x, y]: [u8; 2], half: f32| -> Option<Vec<Pos2>> {
+        let corners = [(-half, -half), (half, -half), (half, half), (-half, half)];
+        let at = |(a, b)| land::on(f32::from(x) + a, f32::from(y) + b) + Vec3::Y * 0.04;
+        corners.into_iter().map(|c| project(at(c))).collect()
+    };
+    if deed == Deed::Sow {
+        for (cell, far) in distances(record) {
+            let depth = far.saturating_sub(2).min(6) as f32 / 6.0;
+            if let Some(points) = tile(cell, 0.5).filter(|_| depth > 0.0) {
+                let fill = CORAL.gamma_multiply(depth * 0.55);
+                ui.painter().add(Shape::convex_polygon(points, fill, Stroke::NONE));
+            }
+        }
+    }
     let Some(center) = under else { return };
     let color = match deed {
         Deed::Wither => CORAL,
         Deed::Sow => Color32::from_rgb(255, 214, 92),
     };
-    for [x, y] in live.aim(deed, center) {
-        let (x, y) = (f32::from(x), f32::from(y));
-        let corners = [(-0.47, -0.47), (0.47, -0.47), (0.47, 0.47), (-0.47, 0.47)];
-        let points: Option<Vec<_>> =
-            corners.iter().map(|(a, b)| project(land::on(x + a, y + b) + Vec3::Y * 0.04)).collect();
-        if let Some(points) = points {
+    for cell in live.aim(deed, center) {
+        if let Some(points) = tile(cell, 0.47) {
             let fill = color.gamma_multiply(0.5);
             ui.painter().add(Shape::convex_polygon(points, fill, Stroke::new(2.0, color)));
         }
@@ -130,7 +164,8 @@ pub fn point(
             }
             None
         }
-        Ok(false) => Some("这附近没有麦田，换一处"),
+        Ok(false) if deed == Deed::Wither => Some("这附近没有麦田，换一处"),
+        Ok(false) => Some("这里种不了，换一处"),
         Err(_) => Some("没能改动，请再试一次"),
     };
 }

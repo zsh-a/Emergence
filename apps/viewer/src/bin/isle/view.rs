@@ -150,7 +150,8 @@ impl Plugin for ViewPlugin {
         let last = app.world().resource::<Record>().last();
         let live = app.world().contains_resource::<Live>();
         let shot = app.world().resource::<Args>().shot.clone();
-        let speed = usize::from(live);
+        let famine = app.world().resource::<Record>().famine.is_some();
+        let speed = usize::from(live) + usize::from(famine);
         let mut clock = Clock { t: 0.0, playing: shot.path.is_none(), speed, last, live };
         clock.set(shot.at.unwrap_or(if live { last as f32 } else { 0.0 }));
         let level = shot.level.min(2);
@@ -206,13 +207,32 @@ fn advance(
     mut clock: ResMut<Clock>,
     mut record: ResMut<Record>,
     mut staging: ResMut<Staging>,
-    live: Option<ResMut<Live>>,
+    mut selected: ResMut<Selected>,
+    mut rig: ResMut<Rig>,
+    mut live: Option<ResMut<Live>>,
 ) {
+    if let Some(live) = &mut live
+        && let Some(chapter) = live.next.take()
+    {
+        if let Err(e) = live.restart(chapter, &mut record) {
+            error!("{e}");
+            return;
+        }
+        *staging = Staging::new(&record);
+        selected.0 = None;
+        rig.home();
+        clock.last = record.last();
+        clock.now();
+        clock.playing = true;
+        // 荒年一局约三分钟
+        clock.speed = if record.famine.is_some() { 2 } else { 1 };
+        return;
+    }
     if !clock.playing {
         return;
     }
     let t = clock.t + time.delta_secs() * SPEEDS[clock.speed] / STEP;
-    if let Some(mut live) = live {
+    if let Some(live) = &mut live {
         // 只比画面多算一个时段，动手才能立刻生效
         if let Err(e) = live.reach(t as usize + 1, &mut record) {
             error!("{e}");

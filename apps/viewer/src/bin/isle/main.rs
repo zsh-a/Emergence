@@ -16,6 +16,7 @@ mod record;
 mod shapes;
 mod shot;
 mod timeline;
+mod trial;
 mod ui;
 mod view;
 
@@ -41,6 +42,9 @@ struct Args {
     /// 把训练好的居民存成文件后退出，用于更新内置的一份
     #[arg(long, requires = "train")]
     save: Option<PathBuf>,
+    /// 直接打某一号荒年；同一号每次都相同
+    #[arg(long, conflicts_with = "record")]
+    famine: Option<u64>,
     /// 到某个时段自动动手，如 wither:3,12@130 或 sow:8,8@130；用于检查画面
     #[arg(long, conflicts_with = "record", value_parser = live::parse_plan)]
     act: Vec<live::Planned>,
@@ -67,7 +71,8 @@ fn open(args: &Args) -> Result<Option<(Option<live::Live>, record::Record)>, Str
         return Ok(None);
     }
     let until = args.shot.at.map_or(0, |t| t.ceil().clamp(0.0, 20_000.0) as usize);
-    let (live, record) = start.open(until, args.act.clone())?;
+    let chapter = args.famine.map_or(live::Chapter::Free, live::Chapter::Famine);
+    let (live, record) = start.open(chapter, until, args.act.clone())?;
     Ok(Some((Some(live), record)))
 }
 

@@ -52,14 +52,20 @@ const TREES: [(f32, f32); SITE_CAP] =
     [(-0.28, -0.24), (0.27, -0.28), (0.02, 0.02), (-0.3, 0.29), (0.3, 0.26), (0.02, -0.42)];
 
 /// 给记录里新出现的资源点备好实体。
+#[allow(clippy::type_complexity)]
 pub fn raise(
     mut commands: Commands,
     record: Res<Record>,
     crops: Res<Crops>,
     kit: Res<Kit>,
-    mut ready: Local<usize>,
+    old: Query<Entity, Or<(With<Unit>, With<Base>, With<Dead>)>>,
+    mut ready: Local<(usize, usize)>,
 ) {
-    for (site, s) in record.sites.iter().enumerate().skip(*ready) {
+    if ready.0 != record.run {
+        old.iter().for_each(|e| commands.entity(e).despawn());
+        *ready = (record.run, 0);
+    }
+    for (site, s) in record.sites.iter().enumerate().skip(ready.1) {
         let [x, y] = s.pos.map(f32::from);
         // 开局就有的直接立好，后来的从地里长出来
         let begin = if s.from == 0 { 1.0 } else { 0.0 };
@@ -94,7 +100,7 @@ pub fn raise(
             }
         }
     }
-    *ready = record.sites.len();
+    ready.1 = record.sites.len();
 }
 
 /// 显示的时段变化或玩家动过手之后，让资源点与那一帧一致。
@@ -105,13 +111,14 @@ pub fn sync(
     mut units: Query<(&Unit, &mut Grow), (Without<Base>, Without<Dead>)>,
     mut bases: Query<(&Base, &mut Grow), Without<Dead>>,
     mut dead: Query<(&Dead, &mut Grow)>,
-    mut done: Local<Option<(usize, usize)>>,
+    mut done: Local<Option<[usize; 3]>>,
 ) {
     let now = clock.shown();
-    if *done == Some((now, record.acts.len())) {
+    let key = Some([record.run, now, record.acts.len()]);
+    if *done == key {
         return;
     }
-    *done = Some((now, record.acts.len()));
+    *done = key;
     let shown = |yes: bool| f32::from(u8::from(yes));
     for (unit, mut grow) in &mut units {
         grow.0 = shown(unit.index < record.left(unit.site, now)) * unit.size;

@@ -1,25 +1,27 @@
 //! 正在往下走的世界：每结算一个时段就追加一帧记录，画面只读记录。
 
-use crate::record::{Act, Bench, Deed, Event, Frame, Pool, Record, Site};
+use crate::record::{Act, Bench, Deed, Event, Famine, Frame, Pool, Record, Site};
 use bevy::prelude::Resource;
 use emergence_runtime::core::AgentId;
 use emergence_runtime::core::society::{FOOD, Pos, Reply, Society, SocietyEvent};
 use emergence_runtime::sim::{Mode, Seeds};
-use emergence_runtime::study::staged::{StagedSim, StagedSnapshot};
+use emergence_runtime::study::famine::{self, GAME_LINE, GAME_PACKS, Opening, Trial};
+use emergence_runtime::study::staged::{StagedRecord, StagedSim, StagedSnapshot};
 use emergence_runtime::study::{Simulation, StudyConfig, batch};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// 随程序打包的居民：由 `isle --train 21 --save` 生成。
-/// 选 21 号，是因为它对枯掉与种下麦田的反应都明显；各世界差别很大，有的几乎没有变化。
+/// 随程序打包的居民：由 `isle --train 1 --save` 生成。
+/// 选 1 号，是因为它对枯掉与种下麦田的反应明显，荒年里种法的高下也分得开；
+/// 各世界差别很大，有的几乎没有变化。
 const BUILT_IN: &[u8] = include_bytes!("../../../assets/isle/start.bin");
 const CONFIG: &str = include_str!("../../../../../config/m5.toml");
 /// 打开时先过这么多时段，小路与时间轴才有内容，也有动手前的日子可比。
 pub const PROLOGUE: usize = 120;
 
 /// 训练好、可以接着过日子的世界。
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Start {
     /// 训练所用的配置，JSON
     config: String,
@@ -48,9 +50,28 @@ pub fn parse_plan(text: &str) -> Result<Planned, String> {
     Ok(Planned { at: at.parse().map_err(|_| bad())?, deed, center: [cell(x)?, cell(y)?] })
 }
 
+/// 自由动手，或打某一号荒年。同一号的荒年完全相同。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chapter {
+    Free,
+    Famine(u64),
+}
+
+/// 正在打的荒年。
+struct Battle {
+    opening: Opening,
+    trial: Trial,
+    /// 打完后，几种现成的种法在同一场荒年里平均各有几人挨饿
+    rivals: Vec<(&'static str, f64)>,
+}
+
 #[derive(Resource)]
 pub struct Live {
+    start: Start,
     sim: Mutex<StagedSim<Society>>,
+    battle: Option<Battle>,
+    /// 玩家选了重新开局，等下一帧处理
+    pub next: Option<Chapter>,
     plans: Vec<Planned>,
     /// 一次种下几格，与开局时最密的那片一样大
     pub plot: usize,
@@ -90,9 +111,15 @@ impl Start {
     }
 
     /// 接着过日子，至少走到第 `until` 帧。
-    pub fn open(self, until: usize, plans: Vec<Planned>) -> Result<(Live, Record), String> {
+    pub fn open(
+        self,
+        chapter: Chapter,
+        until: usize,
+        plans: Vec<Planned>,
+    ) -> Result<(Live, Record), String> {
         let config: StudyConfig = serde_json::from_str(&self.config).map_err(told)?;
         config.validate().map_err(told)?;
+        let config = Arc::new(config);
         let world = &self.state.world;
         if world.params().size != 16 {
             return Err("只支持 16×16 的世界".into());
@@ -103,12 +130,38 @@ impl Start {
             from: 0,
             until: usize::MAX,
         });
-        let mut record = Record { sites: sites.collect(), frames: Vec::new(), acts: Vec::new() };
+        let (sites, acts) = (sites.collect(), Vec::new());
+        let mut record = Record { run: 0, famine: None, sites, frames: Vec::new(), acts };
         record.frames.push(frame(world, &record.sites, Vec::new()));
-        let plot = world.largest_field();
-        let sim = StagedSim::restore(Arc::new(config), self.state).map_err(told)?;
-        let mut live = Live { sim: Mutex::new(sim), plans, plot };
-        live.reach(until.max(PROLOGUE), &mut record)?;
+        let (sim, plot, battle, first) = match chapter {
+            Chapter::Free => {
+                let plot = world.largest_field();
+                let sim = StagedSim::restore(config, self.state.clone()).map_err(told)?;
+                (sim, plot, None, PROLOGUE)
+            }
+            Chapter::Famine(number) => {
+                let add = |w: &Society, r: &StagedRecord<SocietyEvent>| {
+                    let events = r.events.iter().filter_map(event).collect();
+                    record.frames.push(frame(w, &record.sites, events));
+                };
+                let opening = Opening::new(&config, &self.state.policy, world, number, add);
+                let opening = opening.map_err(told)?;
+                let (sim, trial) = opening.begin(GAME_PACKS).map_err(told)?;
+                let usual = trial.usual as f32;
+                record.famine = Some(Famine {
+                    number,
+                    from: record.last(),
+                    length: famine::LENGTH as usize,
+                    usual,
+                    line: usual + GAME_LINE as f32,
+                });
+                let plot = trial.plot;
+                (sim, plot, Some(Battle { opening, trial, rivals: Vec::new() }), 0)
+            }
+        };
+        let sim = Mutex::new(sim);
+        let mut live = Live { start: self, sim, battle, next: None, plans, plot };
+        live.reach(until.max(first), &mut record)?;
         Ok((live, record))
     }
 }
@@ -179,9 +232,41 @@ impl Live {
         self.sim.get_mut().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 让世界走到第 `last` 帧。
+    /// 重新开局。
+    pub fn restart(&mut self, chapter: Chapter, record: &mut Record) -> Result<(), String> {
+        let (live, mut fresh) = self.start.clone().open(chapter, 0, Vec::new())?;
+        fresh.run = record.run + 1;
+        (*self, *record) = (live, fresh);
+        Ok(())
+    }
+
+    /// 还剩几份麦种；自由动手时不限。
+    pub fn packs(&self) -> Option<usize> {
+        self.battle.as_ref().map(|b| b.trial.packs)
+    }
+
+    /// 荒年已经打完。
+    pub fn over(&self) -> bool {
+        self.battle.as_ref().is_some_and(|b| b.trial.over())
+    }
+
+    pub fn rivals(&self) -> &[(&'static str, f64)] {
+        self.battle.as_ref().map_or(&[], |b| &b.rivals)
+    }
+
+    /// 让世界走到第 `last` 帧；荒年打完就停下。
     pub fn reach(&mut self, last: usize, record: &mut Record) -> Result<(), String> {
         while record.last() < last {
+            if self.over() {
+                return Ok(());
+            }
+            let sim = self.sim.get_mut().unwrap_or_else(|e| e.into_inner());
+            if let Some(b) = &mut self.battle
+                && let Some((center, gone)) = b.trial.strike(sim).map_err(told)?
+            {
+                let gone: Vec<_> = gone.into_iter().map(cell).collect();
+                note(record, Deed::Wither, cell(center), &gone);
+            }
             let due: Vec<Planned> =
                 self.plans.iter().filter(|p| p.at == record.last()).copied().collect();
             for p in due {
@@ -191,6 +276,13 @@ impl Live {
             let events = r.events.iter().filter_map(event).collect();
             let next = frame(self.sim().world(), &record.sites, events);
             record.frames.push(next);
+            let sim = self.sim.get_mut().unwrap_or_else(|e| e.into_inner());
+            if let Some(b) = &mut self.battle {
+                b.trial.record(sim.world());
+                if b.trial.over() {
+                    b.rivals = b.opening.rivals(GAME_PACKS).map_err(told)?;
+                }
+            }
         }
         Ok(())
     }
@@ -214,7 +306,11 @@ impl Live {
         record: &mut Record,
     ) -> Result<bool, String> {
         let tiles = self.aim(deed, center);
-        if tiles.is_empty() {
+        let allowed = self
+            .battle
+            .as_ref()
+            .is_none_or(|b| deed == Deed::Sow && b.trial.packs > 0 && !b.trial.over());
+        if tiles.is_empty() || !allowed {
             return Ok(false);
         }
         let real: Vec<Pos> = tiles.iter().map(|t| t.map(u16::from)).collect();
@@ -223,22 +319,30 @@ impl Live {
             Deed::Sow => w.open(FOOD, &real),
         };
         self.sim().alter(change).map_err(told)?;
-        let at = record.last();
-        match deed {
-            Deed::Wither => {
-                let gone = |s: &&mut Site| s.until == usize::MAX && tiles.contains(&s.pos);
-                record.sites.iter_mut().filter(gone).for_each(|s| s.until = at);
-            }
-            Deed::Sow => {
-                let new = |&pos: &[u8; 2]| Site { pos, good: FOOD, from: at, until: usize::MAX };
-                record.sites.extend(tiles.iter().map(new));
-                let full = crate::record::SITE_CAP;
-                record.frames[at].sites.extend(tiles.iter().map(|_| full));
-            }
+        if let Some(b) = &mut self.battle {
+            b.trial.packs -= 1;
         }
-        record.acts.push(Act { at, deed, center });
+        note(record, deed, center, &tiles);
         Ok(true)
     }
+}
+
+/// 把刚发生的改动写进记录。
+fn note(record: &mut Record, deed: Deed, center: [u8; 2], tiles: &[[u8; 2]]) {
+    let at = record.last();
+    match deed {
+        Deed::Wither => {
+            let gone = |s: &&mut Site| s.until == usize::MAX && tiles.contains(&s.pos);
+            record.sites.iter_mut().filter(gone).for_each(|s| s.until = at);
+        }
+        Deed::Sow => {
+            let new = |&pos: &[u8; 2]| Site { pos, good: FOOD, from: at, until: usize::MAX };
+            record.sites.extend(tiles.iter().map(new));
+            let full = crate::record::SITE_CAP;
+            record.frames[at].sites.extend(tiles.iter().map(|_| full));
+        }
+    }
+    record.acts.push(Act { at, deed, center });
 }
 
 #[cfg(test)]
@@ -246,7 +350,7 @@ mod tests {
     use super::*;
 
     fn begin(plans: Vec<Planned>) -> (Live, Record) {
-        Start::built_in().unwrap().open(0, plans).unwrap()
+        Start::built_in().unwrap().open(Chapter::Free, 0, plans).unwrap()
     }
 
     #[test]
@@ -300,5 +404,42 @@ mod tests {
         }
         let (_, r) = begin(vec![plan]);
         assert_eq!(r.acts.iter().map(|a| a.at).collect::<Vec<_>>(), [60]);
+    }
+
+    #[test]
+    fn a_famine_follows_the_tested_rules() {
+        let play = |plans| {
+            let start = Start::built_in().unwrap();
+            start.open(Chapter::Famine(7), 9_999, plans).unwrap()
+        };
+        let (live, r) = play(vec![]);
+        let f = r.famine.as_ref().unwrap();
+        // 打完即停，五片依次枯掉
+        assert_eq!((f.from, r.last()), (240, 600));
+        let at: Vec<_> = r.acts.iter().map(|a| (a.at, a.deed)).collect();
+        assert_eq!(at, [240, 300, 360, 420, 480].map(|t| (t, Deed::Wither)));
+        // 什么都不做，成绩应与实验里的“不种”完全相同；画面上数出来的也一样
+        let mine = live.battle.as_ref().unwrap().trial.average();
+        assert_eq!(live.rivals()[0].0, "一片不种");
+        assert!((live.rivals()[0].1 - mine).abs() < 1e-9);
+        assert!((f64::from(r.hunger(241..601)) - mine).abs() < 1e-4);
+        assert!((r.hunger(181..241) - f.usual).abs() < 1e-4);
+
+        // 只有两份麦种，也不能自己枯掉麦田
+        let sow = |at| Planned { at, deed: Deed::Sow, center: [8, 8] };
+        let wither = Planned { deed: Deed::Wither, ..sow(260) };
+        let (live, r) = play(vec![wither, sow(250), sow(310), sow(320)]);
+        let mine: Vec<_> = r.acts.iter().filter(|a| a.deed == Deed::Sow).map(|a| a.at).collect();
+        assert_eq!((mine, live.packs()), (vec![250, 310], Some(0)));
+        assert!(r.acts.iter().all(|a| a.at != 260));
+    }
+
+    #[test]
+    fn restarting_clears_the_old_days() {
+        let (mut live, mut r) = begin(vec![]);
+        live.restart(Chapter::Famine(3), &mut r).unwrap();
+        assert_eq!((r.run, r.last(), live.packs()), (1, 240, Some(2)));
+        live.restart(Chapter::Free, &mut r).unwrap();
+        assert!(r.run == 2 && r.famine.is_none() && r.last() == PROLOGUE);
     }
 }

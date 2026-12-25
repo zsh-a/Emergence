@@ -228,13 +228,13 @@ fn carry(
     clock: Res<Clock>,
     kit: Res<Kit>,
     mut items: Query<(&Carried, &mut Mesh3d, &mut Visibility)>,
-    mut done: Local<Option<usize>>,
+    mut done: Local<Option<(usize, usize)>>,
 ) {
     let now = clock.shown();
-    if *done == Some(now) {
+    if *done == Some((record.run, now)) {
         return;
     }
-    *done = Some(now);
+    *done = Some((record.run, now));
     for (carried, mut mesh, mut visibility) in &mut items {
         let stock = record.frames[now].stock[carried.0];
         let most = (0..5).rev().max_by_key(|&g| stock[g]).unwrap_or(0);
@@ -251,13 +251,13 @@ fn launch(
     clock: Res<Clock>,
     kit: Res<Kit>,
     old: Query<Entity, With<Flight>>,
-    mut done: Local<Option<usize>>,
+    mut done: Local<Option<(usize, usize)>>,
 ) {
     let (k, _) = clock.phase();
-    if *done == Some(k) {
+    if *done == Some((record.run, k)) {
         return;
     }
-    *done = Some(k);
+    *done = Some((record.run, k));
     old.iter().for_each(|e| commands.entity(e).despawn());
     let frame = &record.frames[k + 1];
     let mut throw = |from, to, good: usize, count: u32, arc: f32| {

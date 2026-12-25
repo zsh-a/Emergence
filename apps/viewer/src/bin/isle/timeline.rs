@@ -24,19 +24,25 @@ struct Axis {
 
 impl Axis {
     fn new(record: &Record, clock: &Clock) -> Self {
-        if clock.live { Self::recent(record) } else { Self::whole(record) }
+        if clock.live { Self::hunger(record) } else { Self::whole(record) }
     }
 
-    fn recent(record: &Record) -> Self {
-        let first = (record.last() + 1).saturating_sub(SPAN).next_multiple_of(EACH);
-        let part = |t: usize| t..(t + EACH).min(record.frames.len());
-        let bars = (first..=record.last()).step_by(EACH);
+    /// 荒年显示整局，平时显示最近一段。
+    fn hunger(record: &Record) -> Self {
+        let (first, span) = match &record.famine {
+            Some(f) => (f.from, f.length),
+            None => ((record.last() + 1).saturating_sub(SPAN).next_multiple_of(EACH), SPAN),
+        };
+        let each = span / BARS;
+        let part = |t: usize| t..(t + each).min(record.frames.len());
+        let bars = (first..=record.last()).step_by(each);
         Self {
             start: first as f32,
-            span: SPAN as f32,
+            span: span as f32,
             bars: bars.map(|t| (t as f32, record.hunger(part(t)))).collect(),
-            // 半数人挨饿即到顶
-            most: record.frames[0].people.len() as f32 / 2.0,
+            // 平时半数人挨饿即到顶；荒年会饿得更多
+            most: record.frames[0].people.len() as f32
+                * if record.famine.is_some() { 0.8 } else { 0.5 },
             made: Vec::new(),
         }
     }
@@ -138,11 +144,18 @@ pub fn show(ui: &mut Ui, record: &Record, clock: &mut Clock, front: Color32, day
         ui.painter().circle_filled(at, 13.0, PAPER);
         hand::stalk(ui, at, act.deed);
     }
+    if let Some(f) = &record.famine {
+        // 平均守在这条线以下就算赢
+        let y = track.bottom() - 10.0 - f.line / axis.most * 31.0;
+        let ends = [pos2(track.left(), y), pos2(track.right(), y)];
+        ui.painter().add(Shape::dashed_line(&ends, Stroke::new(1.5, CORAL), 6.0, 5.0));
+    }
     let head = Rect::from_center_size(pos2(x(clock.t), track.center().y), vec2(3.0, 48.0));
     ui.painter().rect_filled(head, 1.5, front);
 
     let y = bar.top() + 16.0;
-    let mut at = track.left();
+    // 荒年一开局就有标记，图例让开
+    let mut at = track.left() + if record.famine.is_some() { 22.0 } else { 0.0 };
     for (i, tall) in [5.0, 11.0, 8.0].into_iter().enumerate() {
         let left = at + i as f32 * 5.0;
         let r = Rect::from_min_max(pos2(left, y + 5.0 - tall), pos2(left + 3.0, y + 5.0));
@@ -154,7 +167,9 @@ pub fn show(ui: &mut Ui, record: &Record, clock: &mut Clock, front: Color32, day
         text(ui, pos2(at + 34.0, y), Align2::LEFT_CENTER, "合作做成工具", 13.0, front);
         return;
     }
-    text(ui, pos2(at + 20.0, y), Align2::LEFT_CENTER, "挨饿人数", 13.0, front);
+    let words =
+        if record.famine.is_some() { "挨饿人数，虚线是达标线" } else { "挨饿人数" };
+    text(ui, pos2(at + 20.0, y), Align2::LEFT_CENTER, words, 13.0, front);
     if clock.behind() {
         let r = Rect::from_center_size(pos2(track.right() - 44.0, y), vec2(88.0, 28.0));
         let press = ui.interact(r, ui.id().with("now"), Sense::click());

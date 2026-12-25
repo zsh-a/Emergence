@@ -3,26 +3,30 @@
 //! 只检验玩法是否有取舍，不能说明真人觉得好玩。
 
 use super::playtest::REQUIRED_LEAD;
-use super::staged::StagedSim;
+use super::staged::{StagedRecord, StagedSim};
 use super::{Simulation, StudyConfig, batch};
 use crate::error::{Result, RuntimeError};
 use crate::experiment::Difference;
 use crate::sim::{Mode, Seeds};
 use crate::storage::Build;
 use emergence_core::rng::derive_seed;
-use emergence_core::society::{FOOD, HUNGRY, Pos, Society};
+use emergence_core::society::{FOOD, HUNGRY, Pos, Society, SocietyEvent};
 use emergence_core::{PrivateRng, Purpose};
+use emergence_learning::LinearSnapshot;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// 荒年的长短，与两次枯萎相隔的时段数。
 pub const LENGTH: u64 = 360;
-const GAP: u64 = 60;
-const WAVES: u64 = 5;
+pub const GAP: u64 = 60;
+pub const WAVES: u64 = 5;
 /// 开局前先过的时段数；最后 `BEFORE` 个时段的挨饿人数作为平时的水平。
-const WARM_UP: u64 = 240;
-const BEFORE: u64 = 60;
+pub const WARM_UP: u64 = 240;
+pub const BEFORE: u64 = 60;
+/// 小岛采用的麦种份数与达标线：由调试种子选定，已在 30 个报告种子上验证。
+pub const GAME_PACKS: usize = 2;
+pub const GAME_LINE: f64 = 1.274;
 /// “缺粮再种”：最近 10 个时段平均比平时多这么多人挨饿才种，两次之间至少隔 30 个时段。
 const CRISIS: f64 = 3.0;
 const RECENT: usize = 10;
@@ -107,69 +111,175 @@ fn hungry(world: &Society) -> f64 {
     world.residents().iter().filter(|r| r.needs[FOOD] < HUNGRY).count() as f64
 }
 
-/// 一局的（比平时多几人挨饿, 用掉的种子）。
-fn play(
-    mut sim: StagedSim<Society>,
-    style: Style,
-    packs: usize,
-    usual: f64,
+/// 一场荒年的规则与进度。实验与小岛共用，玩家遇到的就是测过的那一套。
+pub struct Trial {
+    fate: PrivateRng,
+    /// 还剩几份麦种。
+    pub packs: usize,
+    /// 一份种几格，与开局时最大的那片一样大。
+    pub plot: usize,
+    /// 开局前平均几人挨饿。
+    pub usual: f64,
+    /// 已经过了几个时段。
+    pub passed: u64,
+    total: f64,
+}
+
+impl Trial {
+    fn new(world: &Society, seed: u64, packs: usize, usual: f64) -> Self {
+        // 荒年的随机流与玩家的随机流分开，玩家怎么种不影响抽签
+        let fate = PrivateRng::at(seed, Purpose::Map, 1, 0);
+        Self { fate, packs, plot: world.largest_field(), usual, passed: 0, total: 0.0 }
+    }
+
+    pub fn over(&self) -> bool {
+        self.passed >= LENGTH
+    }
+
+    /// 每个时段开始前调用。轮到枯萎时返回枯掉的中心与格子。
+    pub fn strike(&mut self, sim: &mut StagedSim<Society>) -> Result<Option<(Pos, Vec<Pos>)>> {
+        if !self.passed.is_multiple_of(GAP) || self.passed / GAP >= WAVES {
+            return Ok(None);
+        }
+        let draw = self.fate.below(1 << 20);
+        let sites = sim.world().sites().iter();
+        let fields: Vec<Pos> =
+            sites.filter(|s| usize::from(s.good) == FOOD).map(|s| s.pos).collect();
+        if fields.is_empty() {
+            return Ok(None);
+        }
+        let center = fields[draw % fields.len()];
+        let gone = sim.world().field(center);
+        sim.alter(|w| w.close(&gone))?;
+        Ok(Some((center, gone)))
+    }
+
+    /// 每个时段结算后调用。
+    pub fn record(&mut self, world: &Society) {
+        self.total += hungry(world);
+        self.passed += 1;
+    }
+
+    /// 至今平均几人挨饿。
+    pub fn average(&self) -> f64 {
+        self.total / self.passed.max(1) as f64
+    }
+}
+
+/// 开局：先接着训练好的世界过一段日子，再从这一刻开始荒年。
+#[derive(Clone)]
+pub struct Opening {
+    config: Arc<StudyConfig>,
+    policy: LinearSnapshot,
+    world: Society,
     seed: u64,
-) -> Result<(f64, f64)> {
-    // 荒年的随机流与玩家的随机流分开，玩家怎么种不影响抽签
-    let mut fate = PrivateRng::at(seed, Purpose::Map, 1, 0);
-    let mut whim = PrivateRng::at(seed, Purpose::Map, 2, 0);
-    let plot = sim.world().largest_field();
-    let size = sim.world().params().size;
-    let (mut left, mut last) = (packs, None);
-    let mut lost: Vec<Pos> = Vec::new();
-    let mut counts = Vec::new();
-    for t in 0..LENGTH {
-        let wave = t.is_multiple_of(GAP) && t / GAP < WAVES;
-        if wave {
-            let draw = fate.below(1 << 20);
-            let world = sim.world();
-            let fields: Vec<Pos> = world
-                .sites()
-                .iter()
-                .filter(|s| usize::from(s.good) == FOOD)
-                .map(|s| s.pos)
-                .collect();
-            if !fields.is_empty() {
-                let center = fields[draw % fields.len()];
-                let gone = world.field(center);
-                sim.alter(|w| w.close(&gone))?;
-                lost.push(center);
+    usual: f64,
+}
+
+impl Opening {
+    /// `each` 依次收到开局前每个时段的结算。
+    pub fn new(
+        config: &Arc<StudyConfig>,
+        policy: &LinearSnapshot,
+        world: &Society,
+        seed: u64,
+        mut each: impl FnMut(&Society, &StagedRecord<SocietyEvent>),
+    ) -> Result<Self> {
+        let mut before = start(config, policy, world.clone(), seed, 0)?;
+        let mut usual = 0.0;
+        for t in 0..WARM_UP {
+            let r = before.step()?;
+            each(before.world(), &r);
+            if t >= WARM_UP - BEFORE {
+                usual += hungry(before.world()) / BEFORE as f64;
             }
+        }
+        let (policy, world) = (before.policy()?, before.world().clone());
+        Ok(Self { config: config.clone(), policy, world, seed, usual })
+    }
+
+    pub fn begin(&self, packs: usize) -> Result<(StagedSim<Society>, Trial)> {
+        let sim = start(&self.config, &self.policy, self.world.clone(), self.seed, 1)?;
+        let trial = Trial::new(sim.world(), self.seed, packs, self.usual);
+        Ok((sim, trial))
+    }
+
+    /// 同一场荒年里，几种现成的种法平均各有几人挨饿。随便种全凭运气，取多次的平均。
+    pub fn rivals(&self, packs: usize) -> Result<Vec<(&'static str, f64)>> {
+        const LUCK: u64 = 6;
+        let each = |place| Some((place, Moment::EachWave));
+        [
+            ("一片不种", None, 1),
+            ("随便种", each(Place::Random), LUCK),
+            ("补最远的空缺", each(Place::Neediest), 1),
+        ]
+        .into_par_iter()
+        .map(|(label, style, times)| {
+            let runs = (0..times).into_par_iter().map(|luck| Ok(play(self, style, packs, luck)?.0));
+            let runs: Vec<f64> = runs.collect::<Result<_>>()?;
+            Ok((label, runs.iter().sum::<f64>() / times as f64 + self.usual))
+        })
+        .collect()
+    }
+}
+
+fn start(
+    config: &Arc<StudyConfig>,
+    policy: &LinearSnapshot,
+    world: Society,
+    seed: u64,
+    stream: u64,
+) -> Result<StagedSim<Society>> {
+    let epsilon = Some(config.policy.epsilon_end);
+    let mode = Mode { learning: true, epsilon, replaced: Vec::new() };
+    let seeds = Seeds::same(derive_seed(seed, Purpose::Evaluation, stream));
+    StagedSim::transplant(policy, config.clone(), world, seeds, mode)
+}
+
+/// 一局的（比平时多几人挨饿, 用掉的种子）。`luck` 只影响随便种落在哪里。
+fn play(opening: &Opening, style: Style, packs: usize, luck: u64) -> Result<(f64, f64)> {
+    let (mut sim, mut trial) = opening.begin(packs)?;
+    let mut whim = PrivateRng::at(opening.seed, Purpose::Map, 2, luck);
+    let size = sim.world().params().size;
+    let mut last = None;
+    let mut lost: Option<Pos> = None;
+    let mut counts = Vec::new();
+    while !trial.over() {
+        let t = trial.passed;
+        let wave = t.is_multiple_of(GAP) && t / GAP < WAVES;
+        if let Some((center, _)) = trial.strike(&mut sim)? {
+            lost = Some(center);
         }
         if let Some((place, moment)) = style {
             let recent = &counts[counts.len().saturating_sub(RECENT)..];
             let average = recent.iter().sum::<f64>() / recent.len().max(1) as f64;
             let rested = last.is_none_or(|l| t - l >= REST);
             let now = match moment {
-                Moment::AtOnce if t == 0 => left,
+                Moment::AtOnce if t == 0 => trial.packs,
                 Moment::EachWave if wave => 1,
-                Moment::Crisis if rested && average >= usual + CRISIS => 1,
+                Moment::Crisis if rested && average >= trial.usual + CRISIS => 1,
                 _ => 0,
             };
-            for _ in 0..now.min(left) {
+            for _ in 0..now.min(trial.packs) {
                 let world = sim.world();
                 let center = match place {
                     Place::Random => [0; 2].map(|_: u16| whim.below(size.into()) as u16),
-                    Place::Withered => lost.last().copied().unwrap_or_else(|| world.busiest()),
+                    Place::Withered => lost.unwrap_or_else(|| world.busiest()),
                     Place::Crowd => world.busiest(),
                     Place::Hungry => world.hungriest(),
                     Place::Neediest => world.neediest(),
                 };
-                let tiles = world.vacant(center, plot);
+                let tiles = world.vacant(center, trial.plot);
                 sim.alter(|w| w.open(FOOD, &tiles))?;
-                (left, last) = (left - 1, Some(t));
+                (trial.packs, last) = (trial.packs - 1, Some(t));
             }
         }
         sim.step()?;
+        trial.record(sim.world());
         counts.push(hungry(sim.world()));
     }
     sim.audit()?;
-    Ok((counts.iter().sum::<f64>() / LENGTH as f64 - usual, (packs - left) as f64))
+    Ok((trial.average() - trial.usual, (packs - trial.packs) as f64))
 }
 
 /// 一个训练世界里每局、每种种法的结果；同一局从同一刻开始。
@@ -181,27 +291,10 @@ fn world(
 ) -> Result<Vec<Vec<(f64, f64)>>> {
     let trained = batch::train::<Society>(config, seed)?;
     let (world, policy) = (trained.world().clone(), trained.policy()?);
-    let mode =
-        Mode { learning: true, epsilon: Some(config.policy.epsilon_end), replaced: Vec::new() };
     let game = |k: u64| {
         let seed = derive_seed(seed, Purpose::Evaluation, k);
-        let start = |policy: &_, world: Society, stream| {
-            let seeds = Seeds::same(derive_seed(seed, Purpose::Evaluation, stream));
-            StagedSim::transplant(policy, config.clone(), world, seeds, mode.clone())
-        };
-        let mut before = start(&policy, world.clone(), 0)?;
-        let mut usual = 0.0;
-        for t in 0..WARM_UP {
-            before.step()?;
-            if t >= WARM_UP - BEFORE {
-                usual += hungry(before.world()) / BEFORE as f64;
-            }
-        }
-        let policy = before.policy()?;
-        let one = |(_, style): (String, Style)| {
-            play(start(&policy, before.world().clone(), 1)?, style, packs, usual, seed)
-        };
-        styles().into_iter().map(one).collect()
+        let opening = Opening::new(config, &policy, &world, seed, |_, _| {})?;
+        styles().into_iter().map(|(_, style)| play(&opening, style, packs, 0)).collect()
     };
     (0..games).into_par_iter().map(game).collect()
 }

@@ -95,8 +95,23 @@ pub struct Frame {
     pub events: Vec<Event>,
 }
 
+/// 一场荒年的起点与目标。
+pub struct Famine {
+    pub number: u64,
+    /// 从哪一帧开始
+    pub from: usize,
+    pub length: usize,
+    /// 开局前平均几人挨饿
+    pub usual: f32,
+    /// 整局平均不超过几人挨饿就算赢
+    pub line: f32,
+}
+
 #[derive(Resource)]
 pub struct Record {
+    /// 每重新开局一次加一，画面据此清场
+    pub run: usize,
+    pub famine: Option<Famine>,
     pub sites: Vec<Site>,
     pub frames: Vec<Frame>,
     pub acts: Vec<Act>,
@@ -223,7 +238,7 @@ impl Record {
         if frames.len() < 2 || frames.iter().any(|f| f.people.len() != frames[0].people.len()) {
             return Err("至少需要两帧，且居民人数不变".into());
         }
-        Ok(Self { sites, frames, acts: Vec::new() })
+        Ok(Self { run: 0, famine: None, sites, frames, acts: Vec::new() })
     }
 
     pub fn last(&self) -> usize {
