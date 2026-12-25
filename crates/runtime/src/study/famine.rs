@@ -132,6 +132,11 @@ impl Trial {
         Self { fate, packs, plot: world.largest_field(), usual, passed: 0, total: 0.0 }
     }
 
+    /// 同一进度，换一组之后的抽签；用于往后推演。
+    pub(super) fn fork(&self, seed: u64) -> Self {
+        Self { fate: PrivateRng::at(seed, Purpose::Map, 1, 0), ..*self }
+    }
+
     pub fn over(&self) -> bool {
         self.passed >= LENGTH
     }
@@ -177,6 +182,10 @@ pub struct Opening {
 }
 
 impl Opening {
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
     /// `each` 依次收到开局前每个时段的结算。
     pub fn new(
         config: &Arc<StudyConfig>,
@@ -196,6 +205,11 @@ impl Opening {
         }
         let (policy, world) = (before.policy()?, before.world().clone());
         Ok(Self { config: config.clone(), policy, world, seed, usual })
+    }
+
+    /// 从 `sim` 此刻接着走，之后的运气换成 `seed`。
+    pub(super) fn resume(&self, sim: &StagedSim<Society>, seed: u64) -> Result<StagedSim<Society>> {
+        start(&self.config, &sim.policy()?, sim.world().clone(), seed, 1)
     }
 
     pub fn begin(&self, packs: usize) -> Result<(StagedSim<Society>, Trial)> {
@@ -299,9 +313,42 @@ fn world(
     (0..games).into_par_iter().map(game).collect()
 }
 
-fn median(mut v: Vec<f64>) -> f64 {
+pub(super) fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0
+}
+
+/// 按世界平均后与第 `base` 种玩法配对比较。`worlds` 依次为世界、局、玩法。
+pub(super) fn compare(
+    labels: Vec<String>,
+    worlds: &[Vec<Vec<(f64, f64)>>],
+    line: f64,
+    base: usize,
+    seed: u64,
+) -> Vec<Entry> {
+    // 每个世界的平均：（多挨饿, 达标率, 种子）
+    let mean = |games: &Vec<Vec<(f64, f64)>>, i: usize| {
+        let n = games.len() as f64;
+        let sum = |f: &dyn Fn(&(f64, f64)) -> f64| games.iter().map(|g| f(&g[i])).sum::<f64>() / n;
+        [sum(&|g| g.0), sum(&|g| f64::from(u8::from(g.0 <= line))), sum(&|g| g.1)]
+    };
+    let entry = |(i, label)| {
+        let rows: Vec<_> = worlds.iter().map(|w| (mean(w, i), mean(w, base))).collect();
+        let average = |k: usize| rows.iter().map(|r| r.0[k]).sum::<f64>() / rows.len() as f64;
+        let gap = |k: usize| {
+            let pairs: Vec<_> = rows.iter().map(|r| (r.0[k], r.1[k])).collect();
+            Difference::paired(&pairs, seed)
+        };
+        Entry {
+            label,
+            extra: average(0),
+            won: average(1),
+            used: average(2),
+            extra_gap: gap(0),
+            win_gap: gap(1),
+        }
+    };
+    labels.into_iter().enumerate().map(entry).collect()
 }
 
 pub fn run(
@@ -320,28 +367,8 @@ pub fn run(
         seeds.par_iter().map(|&s| world(&shared, s, games, packs)).collect::<Result<_>>()?;
     let line =
         line.unwrap_or_else(|| median(worlds.iter().flatten().map(|game| game[BASE].0).collect()));
-    // 每个世界的平均：（多挨饿, 达标率, 种子）
-    let mean = |games: &Vec<Vec<(f64, f64)>>, i: usize| {
-        let n = games.len() as f64;
-        let sum = |f: &dyn Fn(&(f64, f64)) -> f64| games.iter().map(|g| f(&g[i])).sum::<f64>() / n;
-        [sum(&|g| g.0), sum(&|g| f64::from(u8::from(g.0 <= line))), sum(&|g| g.1)]
-    };
-    let entries = styles().into_iter().enumerate().map(|(i, (label, _))| {
-        let rows: Vec<_> = worlds.iter().map(|w| (mean(w, i), mean(w, BASE))).collect();
-        let average = |k: usize| rows.iter().map(|r| r.0[k]).sum::<f64>() / rows.len() as f64;
-        let gap = |k: usize| {
-            let pairs: Vec<_> = rows.iter().map(|r| (r.0[k], r.1[k])).collect();
-            Difference::paired(&pairs, seeds[0])
-        };
-        Entry {
-            label,
-            extra: average(0),
-            won: average(1),
-            used: average(2),
-            extra_gap: gap(0),
-            win_gap: gap(1),
-        }
-    });
+    let labels = styles().into_iter().map(|s| s.0).collect();
+    let entries = compare(labels, &worlds, line, BASE, seeds[0]);
     Ok(Famine {
         packs,
         build: Build::current(),
@@ -349,7 +376,7 @@ pub fn run(
         seeds: seeds.to_vec(),
         games,
         line,
-        entries: entries.collect(),
+        entries,
     })
 }
 

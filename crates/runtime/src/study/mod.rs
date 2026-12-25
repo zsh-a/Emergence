@@ -7,6 +7,7 @@ mod division;
 pub mod famine;
 pub mod playtest;
 pub mod report;
+pub mod rescue;
 pub mod seat;
 pub mod shock;
 pub mod sim;

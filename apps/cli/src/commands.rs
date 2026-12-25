@@ -38,6 +38,10 @@ pub fn dispatch(command: Command) -> Result<()> {
         Command::Famine { config, report, games, packs, line, out } => {
             study::famine(&config, report, games, packs.into(), line, out.as_deref())
         }
+        Command::Rescue { config, report, games, lines, out } => {
+            let lines = lines.and_then(|l| l.try_into().ok());
+            study::rescue(&config, report, games, lines, out.as_deref())
+        }
         Command::Verify { run } if store::is_study(&run) => study::verify(&run),
         Command::Verify { run } => verify(&run),
         Command::Trace { run, agent, from, .. } if store::is_study(&run) => {

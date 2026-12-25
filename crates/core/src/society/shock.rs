@@ -94,6 +94,28 @@ impl Society {
         self.tiles().min_by_key(total).expect("地图不为空")
     }
 
+    /// 枯掉 `gone`、种下 `new` 之后，每个人离最近的麦田有多远。
+    fn walks(&self, gone: &[Pos], new: &[Pos]) -> Vec<u32> {
+        let old = self.sites.iter().filter(|s| usize::from(s.good) == FOOD).map(|s| s.pos);
+        let fields: Vec<Pos> =
+            old.filter(|p| !gone.contains(p)).chain(new.iter().copied()).collect();
+        // 一片麦田也没有时，按横穿地图算
+        let none = 2 * u32::from(self.params.size);
+        let near = |r: &Resident| fields.iter().map(|f| distance(r.pos, *f)).min().unwrap_or(none);
+        self.residents.iter().map(near).collect()
+    }
+
+    /// 同上，所有人的距离之和。
+    pub fn strain(&self, gone: &[Pos], new: &[Pos]) -> u32 {
+        self.walks(gone, new).iter().sum()
+    }
+
+    /// 枯掉 `gone` 之后，有几个人要走更远才到麦田。
+    pub fn dependents(&self, gone: &[Pos]) -> usize {
+        let (now, then) = (self.walks(&[], &[]), self.walks(gone, &[]));
+        now.iter().zip(&then).filter(|(a, b)| b > a).count()
+    }
+
     /// `center` 一带的麦田。
     pub fn field(&self, center: Pos) -> Vec<Pos> {
         let near = |s: &&Site| usize::from(s.good) == FOOD && distance(center, s.pos) <= FIELD;

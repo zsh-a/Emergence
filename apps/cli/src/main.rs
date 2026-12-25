@@ -120,6 +120,23 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// 模拟玩家打荒年：麦田枯掉前先发黄，比较救它与另种一片
+    Rescue {
+        #[arg(long, default_value = "config/m5.toml")]
+        config: PathBuf,
+        /// 使用锁定的报告种子，默认只用调试种子
+        #[arg(long)]
+        report: bool,
+        /// 每个训练世界的局数
+        #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u64).range(1..))]
+        games: u64,
+        /// 两种定价的达标线；默认各取“随便种”的中位数
+        #[arg(long, num_args = 2, allow_negative_numbers = true)]
+        lines: Option<Vec<f64>>,
+        /// 另存 JSON 结果
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// 校验归档并逐轮重演比对
     Verify { run: PathBuf },
     /// 回溯一次消费的取得链，或追踪一件物品

@@ -102,3 +102,19 @@ fn the_neediest_place_is_far_from_wheat_and_near_people() {
     assert!(near(&w) > 0);
     assert_eq!(w.neediest(), [15, 15]);
 }
+
+#[test]
+fn losing_a_field_only_lengthens_the_walk_of_its_dependents() {
+    let w = world();
+    let all: Vec<_> =
+        w.sites().iter().filter(|s| usize::from(s.good) == FOOD).map(|s| s.pos).collect();
+    assert_eq!(w.dependents(&[]), 0);
+    assert_eq!(w.dependents(&all), w.residents().len());
+    for &p in &all {
+        let gone = w.field(p);
+        let (now, then) = (w.strain(&[], &[]), w.strain(&gone, &[]));
+        assert_eq!(then > now, w.dependents(&gone) > 0);
+        // 原地补种后与没枯过一样
+        assert_eq!(w.strain(&gone, &gone), now);
+    }
+}
