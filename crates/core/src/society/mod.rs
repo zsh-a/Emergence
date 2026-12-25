@@ -4,6 +4,7 @@ mod joint;
 mod menu;
 mod rules;
 mod settle;
+mod shock;
 mod view;
 
 pub use menu::{
@@ -11,6 +12,7 @@ pub use menu::{
     REST, STAGE_KIND, STAGE_REPLY, WITHDRAW,
 };
 pub use rules::{autarky, barter};
+pub use shock::{HUNGRY, Shock};
 pub use view::{Near, PoolSeen, Seen, View};
 
 use crate::{AgentId, PrivateRng, Purpose};

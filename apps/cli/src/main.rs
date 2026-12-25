@@ -86,6 +86,20 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// 动一下统一世界：枯掉或种出麦田、投放工具、新开铁矿，与未改动的同一世界对比
+    Shock {
+        #[arg(long, default_value = "config/m5.toml")]
+        config: PathBuf,
+        /// 使用锁定的报告种子，默认只用调试种子
+        #[arg(long)]
+        report: bool,
+        /// 每个训练世界的局数
+        #[arg(long, default_value_t = 40, value_parser = clap::value_parser!(u64).range(2..))]
+        games: u64,
+        /// 另存 JSON 结果
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// 校验归档并逐轮重演比对
     Verify { run: PathBuf },
     /// 回溯一次消费的取得链，或追踪一件物品

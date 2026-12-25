@@ -92,6 +92,14 @@ impl<W: StagedEnvironment> StagedSim<W> {
         self.world.views(self.seeds.matching).swap_remove(agent.0 as usize)
     }
 
+    /// 在时段之间从外部改动世界；居民的学习进度不受影响。
+    pub fn alter<T>(&mut self, change: impl FnOnce(&mut W) -> T) -> Result<T> {
+        if self.decided.is_some() {
+            return Err(RuntimeError::Unavailable("已采样下一动作，不在时段边界".into()));
+        }
+        Ok(change(&mut self.world))
+    }
+
     /// 为被接管的人指定下一时段的完整选择；不合法时拒绝且不改变任何状态。
     pub fn command(&mut self, agent: AgentId, choices: Vec<u8>) -> Result<()> {
         let refuse = |m: &str| Err(RuntimeError::Unavailable(m.into()));

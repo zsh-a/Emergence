@@ -7,6 +7,7 @@ mod division;
 pub mod playtest;
 pub mod report;
 pub mod seat;
+pub mod shock;
 pub mod sim;
 mod society;
 pub mod staged;
