@@ -4850,6 +4850,7 @@ dependencies = [
  "bevy_egui",
  "clap",
  "emergence-runtime",
+ "serde_json",
 ]
 
 [[package]]
