@@ -1,5 +1,6 @@
 //! 界面：左上角的时段、底部时间轴、场景里的小标签和居民面板。
 
+use crate::clue;
 use crate::hand::{self, Hand};
 use crate::land;
 use crate::live::Live;
@@ -154,6 +155,10 @@ fn draw(
         }
     }
     tags(ui, &record, &clock, &project);
+    if let Some(id) = selected.0 {
+        clue::marks(ui, &record, id, clock.shown(), &project);
+        hand.asked = true;
+    }
     for (id, fill, ink) in
         [(selected.0, INK, PAPER), (under.filter(|id| selected.0 != Some(*id)), PAPER, INK)]
     {
@@ -177,6 +182,12 @@ fn draw(
             hand::buttons(ui, &mut hand, &mut clock, top, live.packs());
         }
         trial::controls(ui, live, &record, &clock, top);
+        if !hand.asked && !live.over() {
+            let rows = if record.famine.is_some() { 2.0 } else { 3.0 };
+            let at = pos2(36.0 + hand::WIDTH / 2.0, top + rows * 54.0 + 14.0);
+            label(ui, at, "点居民，看他们去哪找吃的", PAPER, INK);
+            label(ui, at + vec2(0.0, 32.0), "走得太快就按空格暂停", PAPER, INK);
+        }
     }
     rig.covered = 0.0;
     if let Some(id) = selected.0 {

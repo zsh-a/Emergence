@@ -221,6 +221,9 @@ fn event(e: &SocietyEvent) -> Option<Event> {
                 pos: cell(*pos),
             }
         }
+        SocietyEvent::Moved { agent, good, count, .. } => {
+            Event::Moved { agent: id(agent), good: (*good).into(), count: *count }
+        }
         SocietyEvent::Joined { agent, .. } => Event::Joined { agent: id(agent) },
         _ => return None,
     })

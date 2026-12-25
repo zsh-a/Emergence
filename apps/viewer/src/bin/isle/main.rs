@@ -5,6 +5,7 @@
 // Windows 发布版双击时不带命令行窗口
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod clue;
 mod fields;
 mod hand;
 mod island;

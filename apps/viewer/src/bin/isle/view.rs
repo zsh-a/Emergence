@@ -74,6 +74,8 @@ pub struct Selected(pub Option<usize>);
 
 /// 三档镜头，依次为画面竖直方向能看到多少格。
 const ZOOM: [f32; 3] = [19.6, 11.0, 7.0];
+/// 右侧开着面板时，全岛缩进剩下的地方。
+const BESIDE: f32 = 24.5;
 const HOME: Vec2 = Vec2::new(7.9, 8.1);
 
 #[derive(Resource)]
@@ -256,8 +258,13 @@ fn follow(
 ) {
     let mut zoom = ZOOM[rig.level];
     if let Some(id) = selected.0 {
-        rig.target = staging.pose(id, clock.phase()).at;
-        zoom = zoom.min(8.6);
+        // 看全岛时不拉近，这个人找吃的的地方才都在画面里
+        if rig.level == 0 {
+            rig.target = HOME;
+            zoom = BESIDE;
+        } else {
+            rig.target = staging.pose(id, clock.phase()).at;
+        }
     }
     let goal = rig.target + screen_axes().0 * rig.covered * zoom / 2.0;
     let k = 1.0 - (-time.delta_secs() * 5.0).exp();

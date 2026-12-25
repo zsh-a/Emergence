@@ -45,6 +45,12 @@ pub enum Event {
     Joined {
         agent: usize,
     },
+    /// 从共同库存取出（`count` 为负）或存入；只有实时的世界会记
+    Moved {
+        agent: usize,
+        good: usize,
+        count: i32,
+    },
 }
 
 pub struct Site {
@@ -300,6 +306,11 @@ pub fn history(record: &Record, me: usize, upto: usize, limit: usize) -> Vec<Ent
                     (Some(("投入", *good, 1)), String::new())
                 }
                 Event::HandMade { agent } if *agent == me => (None, "独自动手做工具".into()),
+                Event::Moved { agent, good, count } if *agent == me => {
+                    let way =
+                        if *count < 0 { "从共同库存取出" } else { "存进共同库存" };
+                    (Some((way, *good, count.unsigned_abs())), String::new())
+                }
                 Event::Joined { agent } if *agent == me => (None, "加入一处共同库存".into()),
                 Event::Completed { workers, output, .. } if workers.contains(&me) => {
                     let with = others(workers, me);

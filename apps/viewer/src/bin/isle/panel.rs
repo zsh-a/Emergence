@@ -1,5 +1,6 @@
 //! 选中居民时右侧的面板：需求、背包和最近做过的事。
 
+use crate::clue;
 use crate::record::{GOODS, Record, history};
 use crate::ui::{CORAL, INK, PAPER, text};
 use bevy_egui::egui::{self, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
@@ -31,6 +32,10 @@ pub fn show(ctx: &egui::Context, record: &Record, id: usize, shown: usize) -> bo
                     close = press.on_hover_text("关闭").clicked();
                 });
             });
+            title(ui, "找吃的");
+            for line in clue::lines(record, id, shown) {
+                ui.label(egui::RichText::new(line).size(14.0));
+            }
             title(ui, "需求满足了多少（满分 100）");
             for (name, value) in GOODS.iter().zip(frame.needs[id]) {
                 let (r, _) =
@@ -49,17 +54,27 @@ pub fn show(ctx: &egui::Context, record: &Record, id: usize, shown: usize) -> bo
             let stock = frame.stock[id];
             title(ui, &format!("背包 {} / 12", stock.iter().sum::<u32>()));
             bag(ui, stock);
+            // 窗口矮时少列几条，不压住时间轴
+            let room = (ctx.viewport_rect().height() - 655.0) / 28.0;
+            let limit = room.clamp(0.0, 7.0) as usize;
+            if limit == 0 {
+                return;
+            }
             title(ui, "最近做过的事");
-            let all = history(record, id, shown, 7);
+            let all = history(record, id, shown, limit);
             if all.is_empty() {
                 ui.label("这段记录里还没有做过什么。");
             }
             for e in all {
                 ui.horizontal_top(|ui| {
-                    let when = if e.from == e.to {
-                        e.to.to_string()
+                    // 与左上角用同一套时段数
+                    let start = record.famine.as_ref().map_or(0, |f| f.from);
+                    let when = if e.to < start {
+                        "开局前".into()
+                    } else if e.from == e.to {
+                        (e.to - start).to_string()
                     } else {
-                        format!("{}–{}", e.from, e.to)
+                        format!("{}–{}", e.from.max(start) - start, e.to - start)
                     };
                     let (r, _) = ui.allocate_exact_size(vec2(64.0, 20.0), Sense::hover());
                     let dim = Color32::from_rgb(59, 96, 102);

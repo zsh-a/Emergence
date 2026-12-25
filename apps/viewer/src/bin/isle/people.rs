@@ -301,7 +301,10 @@ fn launch(
                 let bench = cell(pos);
                 throw(End::Ground(bench), End::Ground(bench + Vec3::Y * 0.6), 4, output, 0.6);
             }
-            Event::Invested { .. } | Event::HandMade { .. } | Event::Joined { .. } => {}
+            Event::Invested { .. }
+            | Event::HandMade { .. }
+            | Event::Joined { .. }
+            | Event::Moved { .. } => {}
         }
     }
 }

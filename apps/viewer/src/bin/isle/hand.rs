@@ -13,6 +13,8 @@ use bevy_egui::egui::{self, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, U
 pub struct Hand {
     pub ready: Option<Deed>,
     note: Option<&'static str>,
+    /// 已经点过居民，不必再提醒
+    pub asked: bool,
 }
 
 /// 左侧按钮的宽度
@@ -26,10 +28,8 @@ impl Plugin for HandPlugin {
     }
 }
 
-const DEEDS: [(Deed, &str, &str); 2] = [
-    (Deed::Sow, "种一片麦田", "点一处空地，越红离麦田越远"),
-    (Deed::Wither, "让麦田枯掉", "点一片麦田"),
-];
+const DEEDS: [(Deed, &str, &str); 2] =
+    [(Deed::Sow, "种一片麦田", "点一处空地"), (Deed::Wither, "让麦田枯掉", "点一片麦田")];
 
 /// 鼠标指着哪一格；指着海时没有。
 pub fn cell(camera: &Camera, eye: &GlobalTransform, at: Pos2) -> Option<[u8; 2]> {
@@ -104,17 +104,6 @@ pub fn stalk(ui: &Ui, c: Pos2, deed: Deed) {
     }
 }
 
-/// 每一格离此刻最近的麦田有几步。
-fn distances(record: &Record) -> impl Iterator<Item = ([u8; 2], u32)> {
-    let now = record.last();
-    let fields: Vec<_> =
-        record.sites.iter().filter(|s| s.good == 0 && s.alive(now)).map(|s| s.pos).collect();
-    (0..16u8).flat_map(|x| (0..16u8).map(move |y| [x, y])).map(move |[x, y]| {
-        let far = fields.iter().map(|f| u32::from(x.abs_diff(f[0])) + u32::from(y.abs_diff(f[1])));
-        ([x, y], far.min().unwrap_or(u32::MAX))
-    })
-}
-
 /// 准备动手时：高亮会受影响的格子，点下去就生效。
 #[allow(clippy::too_many_arguments)]
 pub fn point(
@@ -133,15 +122,6 @@ pub fn point(
         let at = |(a, b)| land::on(f32::from(x) + a, f32::from(y) + b) + Vec3::Y * 0.04;
         corners.into_iter().map(|c| project(at(c))).collect()
     };
-    if deed == Deed::Sow {
-        for (cell, far) in distances(record) {
-            let depth = far.saturating_sub(2).min(6) as f32 / 6.0;
-            if let Some(points) = tile(cell, 0.5).filter(|_| depth > 0.0) {
-                let fill = CORAL.gamma_multiply(depth * 0.55);
-                ui.painter().add(Shape::convex_polygon(points, fill, Stroke::NONE));
-            }
-        }
-    }
     let Some(center) = under else { return };
     let color = match deed {
         Deed::Wither => CORAL,
