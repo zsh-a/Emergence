@@ -91,7 +91,8 @@ fn controls<W: Study>() -> Vec<(&'static str, Control<W>)> {
 /// 名声检验时，换上笔记后观察的轮数。
 const PROBE: u64 = 10;
 
-struct Table<W: Playable> {
+/// 训练好的一个世界，可反复开局。
+pub(super) struct Table<W: Playable> {
     config: Arc<StudyConfig>,
     trained: W::Sim,
     policy: <W::Sim as Simulation>::Policy,
@@ -99,6 +100,35 @@ struct Table<W: Playable> {
 }
 
 impl<W: Playable> Table<W> {
+    pub(super) fn prepare(config: &Arc<StudyConfig>, seed: u64) -> Result<Self> {
+        let trained = batch::train::<W>(config, seed)?;
+        let policy = trained.policy()?;
+        Ok(Self { config: config.clone(), trained, policy, seed })
+    }
+
+    pub(super) fn sim(&self, world: W, stream: u64) -> Result<W::Sim> {
+        let seeds = Seeds::same(derive_seed(self.seed, Purpose::Evaluation, stream));
+        let epsilon = Some(self.config.policy.epsilon_end);
+        let mode = Mode { learning: true, epsilon, replaced: Vec::new() };
+        W::Sim::transplant(&self.policy, self.config.clone(), world, seeds, mode)
+    }
+
+    /// 除居民自己外，各玩法从同一开局出发的进餐次数。
+    pub(super) fn rivals(
+        &self,
+        start: &W,
+        me: AgentId,
+        rounds: u64,
+    ) -> Result<Vec<(&'static str, u32)>> {
+        let players = controls::<W>().into_iter().filter(|(_, rule)| rule.is_some());
+        players
+            .map(|(label, rule)| {
+                let (log, _) = self.play(start.clone(), me, rule, 0, rounds)?;
+                Ok((label, log.iter().map(|x| x.0).sum()))
+            })
+            .collect()
+    }
+
     /// 从 `world` 起玩若干轮，返回各轮的（进餐, 来客）与结束时的世界。
     fn play(
         &self,
@@ -108,10 +138,7 @@ impl<W: Playable> Table<W> {
         stream: u64,
         rounds: u64,
     ) -> Result<(Vec<(u32, u32)>, W)> {
-        let seeds = Seeds::same(derive_seed(self.seed, Purpose::Evaluation, stream));
-        let epsilon = Some(self.config.policy.epsilon_end);
-        let mode = Mode { learning: true, epsilon, replaced: Vec::new() };
-        let mut sim = W::Sim::transplant(&self.policy, self.config.clone(), world, seeds, mode)?;
+        let mut sim = self.sim(world, stream)?;
         if let Some(rule) = rule {
             sim.take_over(me, rule);
         }
@@ -121,7 +148,7 @@ impl<W: Playable> Table<W> {
         Ok((log, sim.world().clone()))
     }
 
-    fn game(&self, k: u64) -> (AgentId, W) {
+    pub(super) fn game(&self, k: u64) -> (AgentId, W) {
         let me = AgentId((k % self.trained.population() as u64) as u32);
         let mut world = self.trained.world().clone();
         world.newcomer(me);
@@ -177,9 +204,7 @@ impl<W: Playable> Table<W> {
 type Played = (Vec<Score>, (f64, f64));
 
 fn play<W: Playable>(config: &Arc<StudyConfig>, goal: Goal, seed: u64) -> Result<Played> {
-    let trained = batch::train::<W>(config, seed)?;
-    let policy = trained.policy()?;
-    let table = Table::<W> { config: config.clone(), trained, policy, seed };
+    let table = Table::<W>::prepare(config, seed)?;
     let scores = controls::<W>().into_iter().map(|(_, rule)| table.score(rule, goal));
     Ok((scores.collect::<Result<_>>()?, table.reputation(goal)?))
 }

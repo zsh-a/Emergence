@@ -26,6 +26,9 @@ pub fn dispatch(command: Command) -> Result<()> {
         Command::Batch { config, report, ablations, jobs, out } => {
             batch(&config, report, ablations, jobs, &out)
         }
+        Command::Play { config, seed, rounds, meals } => {
+            crate::play::run(&config, seed, Goal { rounds, meals, games: 1 })
+        }
         Command::Playtest { config, report, rounds, meals, games, out } => {
             study::playtest(&config, report, Goal { rounds, meals, games }, out.as_deref())
         }

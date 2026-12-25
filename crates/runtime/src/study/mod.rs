@@ -6,6 +6,7 @@ mod delivery;
 mod division;
 pub mod playtest;
 pub mod report;
+pub mod seat;
 pub mod sim;
 mod society;
 pub mod staged;

@@ -2,6 +2,7 @@
 
 mod bench;
 mod commands;
+mod play;
 mod study;
 
 use clap::{Parser, Subcommand};
@@ -51,6 +52,19 @@ pub enum Command {
         jobs: usize,
         #[arg(long, default_value = "runs")]
         out: PathBuf,
+    },
+    /// 真人试玩第一章：每轮停下来等你选择
+    Play {
+        #[arg(long, default_value = "config/c1.toml")]
+        config: PathBuf,
+        /// 村子编号；相同编号的开局完全相同，默认每次换一个
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
+        rounds: u64,
+        /// 达标所需的进餐次数
+        #[arg(long, default_value_t = 13)]
+        meals: u32,
     },
     /// 模拟玩家试玩：检查会玩的是否明显胜过不动脑的
     Playtest {

@@ -60,6 +60,8 @@ pub struct StagedSim<W: StagedEnvironment> {
     decided: Option<(Vec<Plan>, Errors)>,
     keep: bool,
     substitute: Option<Support<W>>,
+    /// 真人为下一时段定好的完整选择。
+    command: Option<(AgentId, Vec<u8>)>,
 }
 
 impl<W: StagedEnvironment> StagedSim<W> {
@@ -81,7 +83,34 @@ impl<W: StagedEnvironment> StagedSim<W> {
             decided: None,
             keep: false,
             substitute: None,
+            command: None,
         }
+    }
+
+    /// 某人此刻的局部观测，与他决策时所见相同。
+    pub fn view(&self, agent: AgentId) -> W::View {
+        self.world.views(self.seeds.matching).swap_remove(agent.0 as usize)
+    }
+
+    /// 为被接管的人指定下一时段的完整选择；不合法时拒绝且不改变任何状态。
+    pub fn command(&mut self, agent: AgentId, choices: Vec<u8>) -> Result<()> {
+        let refuse = |m: &str| Err(RuntimeError::Unavailable(m.into()));
+        if !self.mode.replaced.contains(&agent) || self.decided.is_some() {
+            return refuse("只能在时段之间指挥被接管的居民");
+        }
+        let view = self.view(agent);
+        for i in 0..=choices.len() {
+            let fits = match (self.world.menu(&view, &choices[..i]), choices.get(i)) {
+                (Some(m), Some(c)) => m.options.iter().any(|o| o.choice == *c),
+                (None, None) => true,
+                _ => false,
+            };
+            if !fits {
+                return refuse("选择不完整或不合法");
+            }
+        }
+        self.command = Some((agent, choices));
+        Ok(())
     }
 
     pub fn restore(config: Arc<StudyConfig>, s: StagedSnapshot<W>) -> Result<Self> {
@@ -115,6 +144,10 @@ impl<W: StagedEnvironment> StagedSim<W> {
         let mut plans: Vec<Plan> = (0..n as u32)
             .map(|i| Plan { agent: AgentId(i), choices: Vec::new(), stages: Vec::new() })
             .collect();
+        if let Some((agent, choices)) = self.command.take() {
+            self.due[agent.0 as usize] = Due::default();
+            plans[agent.0 as usize].choices = choices;
+        }
         let mut errors = Vec::new();
         let mut open: Vec<usize> = (0..n).collect();
         loop {

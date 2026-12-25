@@ -1,7 +1,8 @@
 use emergence_core::AgentId;
-use emergence_core::village::{Village, agreeable};
+use emergence_core::village::{Village, VillageEvent, agreeable};
 use emergence_runtime::sim::{Mode, Seeds};
 use emergence_runtime::study::playtest::{self, Goal};
+use emergence_runtime::study::seat::Seat;
 use emergence_runtime::study::staged::StagedSim;
 use emergence_runtime::study::{Simulation, Study, StudyConfig};
 use std::sync::Arc;
@@ -61,4 +62,55 @@ fn playtest_is_deterministic() {
     assert_eq!(a.players.len(), 6);
     assert!(a.players.iter().all(|p| p.worlds.len() == 2));
     assert!(playtest::run::<Village>(&config(), &[], goal).is_err());
+}
+
+/// 逐轮指定选择与规则接管走同一条路：选择相同，则整个世界的经过相同。
+#[test]
+fn commanded_choices_match_rule_play_and_bad_ones_change_nothing() {
+    let c = config();
+    let me = AgentId(2);
+    let (mut rule, mut hand) = (learner(&c), learner(&c));
+    assert!(hand.command(me, vec![0, 0]).is_err(), "未接管的居民不能指挥");
+    rule.take_over(me, Some(agreeable));
+    hand.take_over(me, None);
+    for _ in 0..100 {
+        let a = rule.step().unwrap();
+        let before = hand.snapshot().unwrap();
+        for bad in [vec![], vec![0], vec![99], vec![0, 0, 0]] {
+            assert!(hand.command(me, bad).is_err());
+        }
+        assert!(hand.snapshot().unwrap() == before);
+        hand.command(me, a.plans[2].choices.clone()).unwrap();
+        let b = hand.step().unwrap();
+        assert!(a.events == b.events && a.rewards == b.rewards);
+    }
+    assert!(rule.snapshot().unwrap().policy == hand.snapshot().unwrap().policy);
+}
+
+#[test]
+fn seat_reports_only_own_events() {
+    let mut seat = Seat::open(&config(), 7).unwrap();
+    let me = seat.me();
+    assert!(seat.view().notes.is_empty());
+    let mut seen = 0;
+    for _ in 0..100 {
+        let v = seat.view();
+        assert_eq!(v.agent, me);
+        let mut plan = Vec::new();
+        while let Some(m) = seat.menu(&v, &plan) {
+            plan.push(m.options.last().unwrap().choice);
+        }
+        for e in seat.play(plan).unwrap() {
+            seen += 1;
+            match e {
+                VillageEvent::Proposed(p) => assert_eq!(p.from, me),
+                VillageEvent::Answered { proposal: p, .. } => assert!(p.from == me || p.to == me),
+                VillageEvent::Produced { agent, .. }
+                | VillageEvent::Ate { agent }
+                | VillageEvent::Failed { agent } => assert_eq!(agent, me),
+                VillageEvent::Replaced { .. } => panic!("试玩期间不应换人"),
+            }
+        }
+    }
+    assert!(seen > 0);
 }
