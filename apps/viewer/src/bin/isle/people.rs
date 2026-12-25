@@ -30,10 +30,21 @@ pub struct Staging {
 
 impl Staging {
     pub fn new(record: &Record) -> Self {
-        let spots: Vec<_> = record.frames.iter().map(|f| spread(&f.people)).collect();
-        // 默认面朝镜头
-        let mut facing = vec![vec![Vec2::ONE; spots[0].len()]];
-        for k in 1..spots.len() {
+        let mut all = Self { spots: Vec::new(), facing: Vec::new() };
+        all.extend(record);
+        all
+    }
+
+    /// 补上记录里新增的帧。
+    pub fn extend(&mut self, record: &Record) {
+        let Self { spots, facing } = self;
+        for k in spots.len()..record.frames.len() {
+            spots.push(spread(&record.frames[k].people));
+            if k == 0 {
+                // 默认面朝镜头
+                facing.push(vec![Vec2::ONE; spots[0].len()]);
+                continue;
+            }
             let mut now: Vec<_> = facing[k - 1].clone();
             for (i, dir) in now.iter_mut().enumerate() {
                 if record.frames[k].people[i] != record.frames[k - 1].people[i] {
@@ -48,7 +59,6 @@ impl Staging {
             }
             facing.push(now);
         }
-        Self { spots, facing }
     }
 
     pub fn pose(&self, id: usize, (k, f): (usize, f32)) -> Pose {
@@ -278,7 +288,7 @@ fn launch(
                 let near = record
                     .sites
                     .iter()
-                    .filter(|s| s.good == good)
+                    .filter(|s| s.good == good && s.alive(k))
                     .min_by(|a, b| away(a).total_cmp(&away(b)));
                 if let Some(site) = near {
                     throw(End::Ground(cell(site.pos)), End::Hands(agent), good, count, 0.5);

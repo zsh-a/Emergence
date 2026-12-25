@@ -156,6 +156,18 @@ pub fn stubble() -> Mesh {
     s.mesh()
 }
 
+/// 枯死的麦子：灰褐、东倒西歪。
+pub fn withered() -> Mesh {
+    let mut s = Shape::default();
+    for b in 0..7 {
+        let tall = 0.15 + (b * 5 % 7) as f32 * 0.012;
+        let lean = Quat::from_rotation_x((b * 3 % 7) as f32 * 0.22 - 0.66);
+        let foot = at(0.0, 0.0, (b as f32 - 3.0) * 0.123).with_rotation(lean);
+        s.add(block(0.045, tall, 0.045), foot * at(0.0, tall / 2.0, 0.0), 0x8a7a66);
+    }
+    s.mesh()
+}
+
 pub fn tree(variant: usize) -> Mesh {
     let leaf = [0x33795f, 0x3f8c66, 0x2a6a5c][variant % 3];
     let mut s = Shape::default();

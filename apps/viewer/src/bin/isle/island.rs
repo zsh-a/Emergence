@@ -1,25 +1,17 @@
-//! 岛上的物件：资源点、成交处的灯、共同库存和投料台。
+//! 岛上的物件：成交处的灯、共同库存和投料台。
 
+use crate::fields;
 use crate::land::{self, Footprints, Land, edge, hash};
-use crate::record::{Record, SITE_CAP};
+use crate::record::Record;
 use crate::shapes;
 use crate::view::{Clock, TimeSet, Tints};
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use std::collections::HashMap;
-use std::f32::consts::TAU;
+use std::collections::{HashMap, HashSet};
 
 /// 平滑长到目标大小；目标为 0 时收起。
 #[derive(Component)]
 pub struct Grow(pub f32);
-
-/// 某个资源点的第几件存货。
-#[derive(Component)]
-struct Unit {
-    site: usize,
-    index: usize,
-    size: f32,
-}
 
 #[derive(Component)]
 struct Lamp([u8; 2]);
@@ -45,6 +37,8 @@ pub struct Kit {
     pub items: [Handle<Mesh>; 5],
     tent: Handle<Mesh>,
     benches: [Handle<Mesh>; 4],
+    post: Handle<Mesh>,
+    bulb: Handle<Mesh>,
 }
 
 pub struct IslandPlugin;
@@ -52,14 +46,15 @@ pub struct IslandPlugin;
 impl Plugin for IslandPlugin {
     fn build(&self, app: &mut App) {
         // 其他启动系统要用到共用的材质与网格
-        app.add_systems(PreStartup, setup)
-            .add_systems(Update, (sync, grow, surf).chain().after(TimeSet));
+        app.add_systems(PreStartup, setup).add_systems(
+            Update,
+            (raise, fields::raise, sync, fields::sync, grow, surf).chain().after(TimeSet),
+        );
     }
 }
 
 fn setup(
     mut commands: Commands,
-    record: Res<Record>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -93,8 +88,7 @@ fn setup(
         NotShadowCaster,
     ));
 
-    resources(&mut commands, &record, &mut meshes, &paint);
-    lamps(&mut commands, &record, &mut meshes, &paint, &tints);
+    commands.insert_resource(fields::Crops::new(&mut meshes));
     let tufts = [false, true].map(|east| meshes.add(shapes::tuft(east)));
     for i in 0..420 {
         let r = |k: f32| -1.6 + hash(i as f32, k) * 18.2;
@@ -111,92 +105,40 @@ fn setup(
         items: std::array::from_fn(|g| meshes.add(shapes::item(g))),
         tent: meshes.add(shapes::tent()),
         benches: std::array::from_fn(|n| meshes.add(shapes::bench(n))),
+        post: meshes.add(shapes::lamp_post()),
+        bulb: meshes.add(shapes::lamp_bulb()),
         paint,
     });
     commands.insert_resource(tints);
 }
 
-/// 一格里六棵树的位置。
-const TREES: [(f32, f32); SITE_CAP] =
-    [(-0.28, -0.24), (0.27, -0.28), (0.02, 0.02), (-0.3, 0.29), (0.3, 0.26), (0.02, -0.42)];
-
-/// 每件存货一个实体：被采走就收起，露出底下的茬、桩或碎石。
-fn resources(
-    commands: &mut Commands,
-    record: &Record,
-    meshes: &mut Assets<Mesh>,
-    paint: &Handle<StandardMaterial>,
+/// 每个成交过的格子备一盏灯，到第一次成交时才立起来。
+fn raise(
+    mut commands: Commands,
+    record: Res<Record>,
+    kit: Res<Kit>,
+    tints: Res<Tints>,
+    mut spots: Local<HashSet<[u8; 2]>>,
+    mut seen: Local<usize>,
 ) {
-    let wheat = meshes.add(shapes::wheat());
-    let trees: [_; 3] = std::array::from_fn(|v| meshes.add(shapes::tree(v)));
-    let rocks: [[_; 4]; 2] =
-        std::array::from_fn(|g| std::array::from_fn(|v| meshes.add(shapes::rock(g + 2, v))));
-    let left = [shapes::stubble(), shapes::stump(), shapes::rubble()].map(|m| meshes.add(m));
-    for (site, s) in record.sites.iter().enumerate() {
-        let [x, y] = s.pos.map(f32::from);
-        for (index, spot) in TREES.into_iter().enumerate() {
-            let r = |k: usize| hash((site * 7 + index) as f32, k as f32 * 3.7);
-            let (dx, dy, turn, size, mesh) = match s.good {
-                0 => (-0.36 + index as f32 * 0.145, 0.0, 0.0, 1.0, wheat.clone()),
-                1 => {
-                    let (a, b) = spot;
-                    let shake = |k| (r(k) - 0.5) * 0.1;
-                    let tree = trees[(r(5) * 3.0) as usize % 3].clone();
-                    (a + shake(1), b + shake(2), r(3) * TAU, 0.8 + r(4) * 0.4, tree)
-                }
-                good => {
-                    let a = index as f32 / 6.0 * TAU + r(1) * 0.8;
-                    let out = if index == 0 { 0.0 } else { 0.27 };
-                    let size = 0.34 + r(2) * 0.08 + if index == 0 { 0.12 } else { 0.0 };
-                    let rock = rocks[good - 2][(r(4) * 4.0) as usize % 4].clone();
-                    (a.cos() * out, a.sin() * out, r(3) * TAU, size, rock)
-                }
-            };
-            let at = Transform::from_translation(land::on(x + dx, y + dy))
-                .with_rotation(Quat::from_rotation_y(turn));
-            commands.spawn((
-                Mesh3d(left[s.good.min(2)].clone()),
-                MeshMaterial3d(paint.clone()),
-                at,
-            ));
-            commands.spawn((
-                Unit { site, index, size },
-                Grow(size),
-                Mesh3d(mesh),
-                MeshMaterial3d(paint.clone()),
-                at.with_scale(Vec3::splat(size)),
-            ));
+    for pos in record.trades(*seen..record.frames.len()) {
+        if !spots.insert(pos) {
+            continue;
         }
-    }
-}
-
-/// 记录里每个成交过的格子备一盏灯，到第一次成交时才立起来。
-fn lamps(
-    commands: &mut Commands,
-    record: &Record,
-    meshes: &mut Assets<Mesh>,
-    paint: &Handle<StandardMaterial>,
-    tints: &Tints,
-) {
-    let (post, bulb) = (meshes.add(shapes::lamp_post()), meshes.add(shapes::lamp_bulb()));
-    let mut spots: Vec<_> = record.trades(record.last()).collect();
-    spots.sort_unstable();
-    spots.dedup();
-    for pos in spots {
         let [x, y] = pos.map(f32::from);
         commands
             .spawn((
                 Lamp(pos),
                 Grow(0.0),
-                Mesh3d(post.clone()),
-                MeshMaterial3d(paint.clone()),
+                Mesh3d(kit.post.clone()),
+                MeshMaterial3d(kit.paint.clone()),
                 Transform::from_translation(land::on(x + 0.4, y - 0.4)).with_scale(Vec3::ZERO),
             ))
             .with_children(|lamp| {
                 lamp.spawn((
                     Bulb(pos),
                     Grow(0.0),
-                    Mesh3d(bulb.clone()),
+                    Mesh3d(kit.bulb.clone()),
                     MeshMaterial3d(tints.glow.clone()),
                     Transform::from_xyz(0.0, 0.67, 0.0).with_scale(Vec3::ZERO),
                     NotShadowCaster,
@@ -216,6 +158,7 @@ fn lamps(
                 ));
             });
     }
+    *seen = record.frames.len();
 }
 
 /// 只在显示的时段变化时，让物件与那一帧一致。
@@ -227,7 +170,6 @@ fn sync(
     kit: Res<Kit>,
     ground: Res<Land>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut units: Query<(&Unit, &mut Grow), (Without<Lamp>, Without<Bulb>)>,
     mut posts: Query<(&Lamp, &mut Grow), Without<Bulb>>,
     mut bulbs: Query<(&Bulb, Option<&mut Grow>, Option<&mut Glow>)>,
     mut things: Local<HashMap<Thing, Entity>>,
@@ -240,12 +182,9 @@ fn sync(
     *done = Some(now);
     let frame = &record.frames[now];
     ground.repaint(&mut meshes, &Footprints::new(&record, now));
-    for (unit, mut grow) in &mut units {
-        grow.0 = if unit.index < frame.sites[unit.site] { unit.size } else { 0.0 };
-    }
 
     let mut deals: HashMap<[u8; 2], u32> = HashMap::new();
-    record.trades(now).for_each(|pos| *deals.entry(pos).or_default() += 1);
+    record.trades(0..now + 1).for_each(|pos| *deals.entry(pos).or_default() += 1);
     let count = |pos: &[u8; 2]| deals.get(pos).copied().unwrap_or(0);
     let bright = |pos: &[u8; 2]| match count(pos) {
         0 => 0.0,

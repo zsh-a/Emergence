@@ -10,9 +10,9 @@ pub struct ShotArgs {
     /// 停在指定时刻，保存一张截图并退出
     #[arg(long = "screenshot")]
     pub path: Option<PathBuf>,
-    /// 从哪个时段开始，可带小数
-    #[arg(long, default_value_t = 0.0)]
-    pub at: f32,
+    /// 从哪个时段开始，可带小数；默认从现在开始，播放记录时从头开始
+    #[arg(long)]
+    pub at: Option<f32>,
     /// 开始时选中的居民
     #[arg(long)]
     pub agent: Option<usize>,

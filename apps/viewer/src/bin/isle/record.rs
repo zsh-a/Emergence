@@ -2,6 +2,7 @@
 
 use bevy::prelude::Resource;
 use serde_json::Value;
+use std::ops::Range;
 use std::path::Path;
 
 pub const GOODS: [&str; 5] = ["食物", "木材", "石材", "铁", "工具"];
@@ -49,6 +50,28 @@ pub enum Event {
 pub struct Site {
     pub pos: [u8; 2],
     pub good: usize,
+    /// 从哪一帧起存在、到哪一帧消失
+    pub from: usize,
+    pub until: usize,
+}
+
+impl Site {
+    pub fn alive(&self, t: usize) -> bool {
+        (self.from..self.until).contains(&t)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deed {
+    Wither,
+    Sow,
+}
+
+/// 玩家动过的一次手，发生在第 `at` 帧结算之后。
+pub struct Act {
+    pub at: usize,
+    pub deed: Deed,
+    pub center: [u8; 2],
 }
 
 pub struct Pool {
@@ -76,6 +99,16 @@ pub struct Frame {
 pub struct Record {
     pub sites: Vec<Site>,
     pub frames: Vec<Frame>,
+    pub acts: Vec<Act>,
+}
+
+/// 食物满足程度低于此值算挨饿，与实验口径相同。
+pub const HUNGRY: u32 = 20;
+
+impl Frame {
+    pub fn hungry(&self) -> usize {
+        self.needs.iter().filter(|n| n[0] < HUNGRY).count()
+    }
 }
 
 type Parsed<T> = Result<T, String>;
@@ -178,7 +211,8 @@ impl Record {
         let sites = list(&v["sites"], "sites")?
             .iter()
             .map(|s| {
-                Ok(Site { pos: cell(&s[0], &s[1], size)?, good: int(&s[2], 4, "资源")? as usize })
+                let (pos, good) = (cell(&s[0], &s[1], size)?, int(&s[2], 4, "资源")? as usize);
+                Ok(Site { pos, good, from: 0, until: usize::MAX })
             })
             .collect::<Parsed<Vec<_>>>()?;
         let frames = list(&v["frames"], "frames")?
@@ -189,15 +223,27 @@ impl Record {
         if frames.len() < 2 || frames.iter().any(|f| f.people.len() != frames[0].people.len()) {
             return Err("至少需要两帧，且居民人数不变".into());
         }
-        Ok(Self { sites, frames })
+        Ok(Self { sites, frames, acts: Vec::new() })
     }
 
     pub fn last(&self) -> usize {
         self.frames.len() - 1
     }
 
-    pub fn trades(&self, upto: usize) -> impl Iterator<Item = [u8; 2]> + '_ {
-        self.frames[..=upto].iter().flat_map(|f| &f.events).filter_map(|e| match e {
+    /// 某个时段还在的资源点有多少存货。
+    pub fn left(&self, site: usize, t: usize) -> usize {
+        let stock = self.frames[t].sites.get(site).copied().unwrap_or(0);
+        if self.sites[site].alive(t) { stock } else { 0 }
+    }
+
+    /// 若干时段内平均每个时段有几人挨饿。
+    pub fn hunger(&self, frames: Range<usize>) -> f32 {
+        let part = &self.frames[frames];
+        part.iter().map(Frame::hungry).sum::<usize>() as f32 / part.len().max(1) as f32
+    }
+
+    pub fn trades(&self, frames: Range<usize>) -> impl Iterator<Item = [u8; 2]> + '_ {
+        self.frames[frames].iter().flat_map(|f| &f.events).filter_map(|e| match e {
             Event::Traded { pos, .. } => Some(*pos),
             _ => None,
         })
@@ -299,7 +345,7 @@ pub mod tests {
     fn sample_matches_the_design() {
         let r = sample();
         assert_eq!((r.last(), r.sites.len(), r.frames[0].people.len()), (240, 70, 24));
-        assert_eq!(r.trades(205).count(), 62);
+        assert_eq!(r.trades(0..206).count(), 62);
         assert_eq!(r.frames[117].stock[0], [1, 0, 1, 5, 2]);
     }
 

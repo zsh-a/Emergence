@@ -2,6 +2,7 @@
 
 use crate::Args;
 use crate::island::Glow;
+use crate::live::Live;
 use crate::people::Staging;
 use crate::record::Record;
 use crate::shapes::{hex, mix};
@@ -23,6 +24,8 @@ pub struct Clock {
     pub playing: bool,
     pub speed: usize,
     pub last: usize,
+    /// 世界还在往下走，没有终点
+    pub live: bool,
 }
 
 impl Clock {
@@ -46,8 +49,18 @@ impl Clock {
         self.t >= self.last as f32
     }
 
+    /// 正在回看过去。
+    pub fn behind(&self) -> bool {
+        self.live && self.last as f32 - self.t > 1.5
+    }
+
+    /// 回到最新的一刻。
+    pub fn now(&mut self) {
+        self.t = self.last as f32;
+    }
+
     pub fn toggle(&mut self) {
-        if self.ended() {
+        if self.ended() && !self.live {
             self.t = 0.0;
             self.playing = true;
         } else {
@@ -135,9 +148,11 @@ pub struct ViewPlugin;
 impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
         let last = app.world().resource::<Record>().last();
+        let live = app.world().contains_resource::<Live>();
         let shot = app.world().resource::<Args>().shot.clone();
-        let mut clock = Clock { t: 0.0, playing: shot.path.is_none(), speed: 0, last };
-        clock.set(shot.at);
+        let speed = usize::from(live);
+        let mut clock = Clock { t: 0.0, playing: shot.path.is_none(), speed, last, live };
+        clock.set(shot.at.unwrap_or(if live { last as f32 } else { 0.0 }));
         let level = shot.level.min(2);
         app.insert_resource(clock)
             .insert_resource(Selected(shot.agent))
@@ -186,12 +201,29 @@ fn setup(mut commands: Commands) {
     ));
 }
 
-fn advance(time: Res<Time>, mut clock: ResMut<Clock>) {
-    if clock.playing {
-        let t = clock.t + time.delta_secs() * SPEEDS[clock.speed] / STEP;
-        clock.set(t);
-        clock.playing = !clock.ended();
+fn advance(
+    time: Res<Time>,
+    mut clock: ResMut<Clock>,
+    mut record: ResMut<Record>,
+    mut staging: ResMut<Staging>,
+    live: Option<ResMut<Live>>,
+) {
+    if !clock.playing {
+        return;
     }
+    let t = clock.t + time.delta_secs() * SPEEDS[clock.speed] / STEP;
+    if let Some(mut live) = live {
+        // 只比画面多算一个时段，动手才能立刻生效
+        if let Err(e) = live.reach(t as usize + 1, &mut record) {
+            error!("{e}");
+            clock.playing = false;
+            return;
+        }
+        staging.extend(&record);
+        clock.last = record.last();
+    }
+    clock.set(t);
+    clock.playing = !clock.ended();
 }
 
 fn follow(
@@ -267,7 +299,7 @@ mod tests {
 
     #[test]
     fn events_take_effect_only_after_the_walk() {
-        let mut c = Clock { t: 0.0, playing: true, speed: 0, last: 10 };
+        let mut c = Clock { t: 0.0, playing: true, speed: 0, last: 10, live: false };
         let mut shown = |t: f32| {
             c.set(t);
             c.shown()

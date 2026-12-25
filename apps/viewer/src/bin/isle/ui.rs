@@ -1,13 +1,15 @@
 //! 界面：左上角的时段、底部时间轴、场景里的小标签和居民面板。
 
+use crate::hand::{self, Hand};
 use crate::land;
+use crate::live::Live;
 use crate::panel::{self, PANEL_WIDTH};
 use crate::people::Staging;
-use crate::record::{Event, GOODS, Record};
+use crate::record::{Deed, Event, GOODS, HUNGRY, Record};
+use crate::timeline;
 use crate::view::{Clock, Daylight, Rig, SPEEDS, Selected, WALK};
 use bevy::prelude::{
-    App, Camera, Camera3d, GlobalTransform, IntoScheduleConfigs, Local, Plugin, Res, ResMut,
-    Resource, Result, Single, Vec3, With, resource_exists,
+    App, Camera, Camera3d, GlobalTransform, Local, Plugin, Res, ResMut, Result, Single, Vec3, With,
 };
 use bevy_egui::egui::{
     self, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, Sense, Shape,
@@ -22,46 +24,18 @@ const FONT: &[u8] = include_bytes!("../../../assets/fonts/SourceHanSansCN-Regula
 pub const INK: Color32 = Color32::from_rgb(18, 52, 58);
 pub const PAPER: Color32 = Color32::from_rgb(246, 251, 248);
 const MOON: Color32 = Color32::from_rgb(230, 236, 250);
-const GOLD: Color32 = Color32::from_rgb(255, 197, 58);
+pub const GOLD: Color32 = Color32::from_rgb(255, 197, 58);
 pub const CORAL: Color32 = Color32::from_rgb(233, 113, 90);
-
-/// 时间轴的预计算：每格的成交次数，和合作做成工具的时段。
-#[derive(Resource)]
-struct Axis {
-    bars: Vec<u32>,
-    made: Vec<usize>,
-}
-
-const BARS: usize = 60;
-
-impl Axis {
-    fn new(record: &Record) -> Self {
-        let mut bars = vec![0; BARS];
-        let mut made = Vec::new();
-        for (t, f) in record.frames.iter().enumerate().skip(1) {
-            for e in &f.events {
-                match e {
-                    Event::Traded { .. } => bars[(t - 1) * BARS / record.last()] += 1,
-                    Event::Completed { .. } => made.push(t),
-                    _ => {}
-                }
-            }
-        }
-        Self { bars, made }
-    }
-}
 
 pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
-        let axis = Axis::new(app.world().resource::<Record>());
-        app.insert_resource(axis)
-            .add_systems(EguiPrimaryContextPass, draw.run_if(resource_exists::<Axis>));
+        app.add_systems(EguiPrimaryContextPass, draw);
     }
 }
 
-fn install(ctx: &egui::Context) {
+pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert("han".into(), Arc::new(FontData::from_static(FONT)));
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "han".into());
@@ -75,15 +49,16 @@ fn install(ctx: &egui::Context) {
     });
 }
 
-fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
     a.lerp_to_gamma(b, t)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut contexts: EguiContexts,
-    record: Res<Record>,
-    axis: Res<Axis>,
+    mut record: ResMut<Record>,
+    mut live: Option<ResMut<Live>>,
+    mut hand: ResMut<Hand>,
     staging: Res<Staging>,
     light: Res<Daylight>,
     mut clock: ResMut<Clock>,
@@ -121,11 +96,12 @@ fn draw(
             .map(|(id, _)| id)
     };
     let before = selected.0;
-    let under = scene.hover_pos().and_then(nearest);
+    let aiming = hand.ready.is_some();
+    let under = scene.hover_pos().filter(|_| !aiming).and_then(nearest);
     if under.is_some() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if scene.clicked() {
+    if scene.clicked() && !aiming {
         selected.0 = scene.interact_pointer_pos().and_then(nearest);
     }
     if scene.dragged() && scene.drag_delta() != egui::Vec2::ZERO {
@@ -151,14 +127,31 @@ fn draw(
             }
         }
         if i.key_pressed(Key::Escape) {
-            if selected.0.is_none() {
-                rig.home();
+            if aiming {
+                hand.ready = None;
+            } else {
+                if selected.0.is_none() {
+                    rig.home();
+                }
+                selected.0 = None;
             }
-            selected.0 = None;
         }
     });
 
-    let front = blend(MOON, INK, light.0);
+    // 渐变到一半时会与海面同色，所以到点直接换
+    let day = if light.0 > 0.6 { 1.0 } else { 0.0 };
+    let front = blend(MOON, INK, day);
+    if let Some(live) = &mut live {
+        let cell = scene.hover_pos().and_then(|p| hand::cell(camera, eye, p));
+        let press = scene.clicked();
+        hand::point(ui, &mut hand, live, &mut record, &mut clock, cell, press, &project);
+    }
+    let frame = &record.frames[clock.shown()];
+    for (id, _) in frame.needs.iter().enumerate().filter(|(_, n)| n[0] < HUNGRY) {
+        if let Some(p) = project(staging.head(id, clock.phase())) {
+            bowl(ui, p - vec2(0.0, 5.0));
+        }
+    }
     tags(ui, &record, &clock, &project);
     for (id, fill, ink) in
         [(selected.0, INK, PAPER), (under.filter(|id| selected.0 != Some(*id)), PAPER, INK)]
@@ -166,11 +159,14 @@ fn draw(
         if let Some(id) = id
             && let Some(p) = project(staging.head(id, clock.phase()))
         {
-            label(ui, p - vec2(0.0, 24.0), &format!("{id} 号"), fill, ink);
+            label(ui, p - vec2(0.0, 28.0), &format!("{id} 号"), fill, ink);
         }
     }
     heading(ui, &record, &clock, front, rig.closeness());
-    timeline(ui, &axis, &mut clock, record.last(), front, light.0, rig.closeness());
+    timeline::show(ui, &record, &mut clock, front, day, rig.closeness());
+    if live.is_some() {
+        hand::buttons(ui, &mut hand, &mut clock);
+    }
     rig.covered = 0.0;
     if let Some(id) = selected.0 {
         rig.covered = (PANEL_WIDTH + 32.0) / full.height();
@@ -204,6 +200,28 @@ fn tags(ui: &Ui, record: &Record, clock: &Clock, project: &impl Fn(Vec3) -> Opti
     let stay = 1.5 * SPEEDS[clock.speed].powf(0.8);
     let first = (clock.t - stay).max(0.0) as usize;
     let mut taken: Vec<Rect> = Vec::new();
+    let mut put = |pos: &[u8; 2], words: &str| {
+        let ground = land::on(f32::from(pos[0]), f32::from(pos[1]));
+        let Some(foot) = project(ground + Vec3::Y * 1.5) else { return };
+        let mut at = foot - vec2(0.0, 36.0);
+        // 与更新的标签重叠时让到上方
+        while taken.iter().any(|r| r.expand2(vec2(120.0, 16.0)).contains(at)) {
+            at.y -= 8.0;
+        }
+        ui.painter().line_segment([at, foot], Stroke::new(2.0, PAPER));
+        taken.push(label(ui, at, words, PAPER, INK));
+    };
+    for act in &record.acts {
+        // 点下去就有回应，不等这个时段演完
+        let age = clock.t - (act.at as f32 - 1.0);
+        if (0.0..=stay + 1.0).contains(&age) {
+            let words = match act.deed {
+                Deed::Wither => "这片麦田枯了",
+                Deed::Sow => "种下一片麦田",
+            };
+            put(&act.center, words);
+        }
+    }
     for k in (first..=clock.phase().0 + 1).rev() {
         let age = clock.t - (k as f32 - 1.0 + WALK);
         if k == 0 || age < 0.0 || age > stay {
@@ -223,174 +241,52 @@ fn tags(ui: &Ui, record: &Record, clock: &Clock, project: &impl Fn(Vec3) -> Opti
                 }
                 _ => continue,
             };
-            let ground = land::on(f32::from(pos[0]), f32::from(pos[1]));
-            let Some(foot) = project(ground + Vec3::Y * 1.5) else { continue };
-            let mut at = foot - vec2(0.0, 36.0);
-            // 与更新的标签重叠时让到上方
-            while taken.iter().any(|r| r.expand2(vec2(120.0, 16.0)).contains(at)) {
-                at.y -= 8.0;
-            }
-            ui.painter().line_segment([at, foot], Stroke::new(2.0, PAPER));
-            taken.push(label(ui, at, &words, PAPER, INK));
+            put(pos, &words);
         }
     }
+}
+
+/// 空碗：正在挨饿。
+fn bowl(ui: &Ui, c: Pos2) {
+    ui.painter().circle_filled(c, 9.0, PAPER);
+    let rim = (0..=8).map(|i| {
+        let a = i as f32 / 8.0 * std::f32::consts::PI;
+        c + vec2(a.cos() * 6.0, a.sin() * 5.5 - 2.0)
+    });
+    ui.painter().add(Shape::convex_polygon(rim.collect(), CORAL, Stroke::NONE));
+}
+
+/// 上次动手前后，平均有几人挨饿；日子还短时先不下结论。
+fn verdict(record: &Record, shown: usize) -> Option<String> {
+    const SPAN: usize = 60;
+    let act = record.acts.iter().rev().find(|a| a.at <= shown)?;
+    let name = match act.deed {
+        Deed::Wither => "枯掉",
+        Deed::Sow => "种下",
+    };
+    let since = shown - act.at;
+    if since < 20 {
+        return Some(format!("麦田刚{name}，再看一会儿"));
+    }
+    let before = record.hunger((act.at + 1).saturating_sub(SPAN)..act.at + 1);
+    let after = record.hunger(shown + 1 - since.min(SPAN)..shown + 1);
+    Some(format!("{name}前平均 {before:.1} 人挨饿，最近平均 {after:.1} 人"))
 }
 
 fn heading(ui: &Ui, record: &Record, clock: &Clock, front: Color32, close: f32) {
     let shown = clock.shown();
-    let mut spots: Vec<_> = record.trades(shown).collect();
-    let deals = spots.len();
-    spots.sort_unstable();
-    spots.dedup();
-    let second = match deals {
-        0 => "还没有人成交".to_string(),
-        n => format!("成交过 {n} 次，点亮了 {} 处", spots.len()),
-    };
     let front = blend(front, INK, close);
     if close > 0.0 {
-        let back = Rect::from_min_size(pos2(24.0, 22.0), vec2(262.0, 80.0));
+        let back = Rect::from_min_size(pos2(24.0, 22.0), vec2(326.0, 104.0));
         ui.painter().rect_filled(back, 14.0, PAPER.gamma_multiply(close));
     }
     text(ui, pos2(40.0, 30.0), Align2::LEFT_TOP, &format!("第 {shown} 时段"), 26.0, front);
-    text(ui, pos2(40.0, 68.0), Align2::LEFT_TOP, &second, 15.0, front);
-}
-
-fn timeline(
-    ui: &mut Ui,
-    axis: &Axis,
-    clock: &mut Clock,
-    last: usize,
-    front: Color32,
-    day: f32,
-    close: f32,
-) {
-    let full = ui.max_rect();
-    let bar = Rect::from_min_max(
-        pos2(full.left() + 24.0, full.bottom() - 118.0),
-        pos2(full.right() - 24.0, full.bottom() - 20.0),
-    );
-    // 挡住穿过控件间隙的点击
-    ui.interact(bar, ui.id().with("bar"), Sense::click_and_drag());
-    ui.painter().rect_filled(bar, 16.0, PAPER.gamma_multiply(close));
-    let front = blend(front, INK, close);
-    let day = day.max(close);
-    let done = blend(GOLD, INK, day);
-    let rest = blend(Color32::from_rgb(124, 141, 184), Color32::from_rgb(63, 127, 130), day);
-
-    let middle = bar.bottom() - 38.0;
-    let play = Rect::from_center_size(pos2(bar.left() + 38.0, middle), vec2(44.0, 44.0));
-    let name = if clock.playing { "暂停" } else { "播放" };
-    let press = ui.interact(play, ui.id().with("play"), Sense::click()).on_hover_text(name);
-    ui.painter().circle_filled(play.center(), 22.0, front);
-    let ink = blend(INK, PAPER, day);
-    let c = play.center();
-    if clock.playing {
-        for x in [-5.0, 5.0] {
-            let r = Rect::from_center_size(c + vec2(x, 0.0), vec2(4.0, 16.0));
-            ui.painter().rect_filled(r, 1.0, ink);
-        }
-    } else {
-        let v = [vec2(-5.0, -9.0), vec2(10.0, 0.0), vec2(-5.0, 9.0)].map(|d| c + d);
-        ui.painter().add(Shape::convex_polygon(v.to_vec(), ink, Stroke::NONE));
-    }
-    if press.clicked() {
-        clock.toggle();
-    }
-
-    let speed = Rect::from_center_size(pos2(bar.right() - 48.0, middle), vec2(76.0, 44.0));
-    let press = ui.interact(speed, ui.id().with("speed"), Sense::click());
-    if press.hovered() {
-        ui.painter().rect_filled(speed, 10.0, front.gamma_multiply(0.12));
-    }
-    let name = format!("{} 倍速", SPEEDS[clock.speed]);
-    text(ui, speed.center(), Align2::CENTER_CENTER, &name, 15.0, front);
-    if press.clicked() {
-        clock.speed = (clock.speed + 1) % SPEEDS.len();
-    }
-
-    let track = Rect::from_min_max(
-        pos2(play.right() + 20.0, middle - 22.0),
-        pos2(speed.left() - 16.0, middle + 22.0),
-    );
-    let drag = ui.interact(track, ui.id().with("track"), Sense::click_and_drag());
-    if let Some(p) = drag.interact_pointer_pos()
-        && (drag.dragged() || drag.clicked())
-    {
-        clock.set((p.x - track.left()) / track.width() * last as f32);
-    }
-    let x = |t: f32| track.left() + t / last as f32 * track.width();
-    let most = axis.bars.iter().copied().max().unwrap_or(1).max(1) as f32;
-    let width = track.width() / BARS as f32;
-    for (i, &n) in axis.bars.iter().enumerate() {
-        let left = track.left() + i as f32 * width;
-        let tall = 3.0 + n as f32 / most * 31.0;
-        let r = Rect::from_min_max(
-            pos2(left, track.bottom() - 7.0 - tall),
-            pos2(left + width - 3.0, track.bottom() - 7.0),
-        );
-        let color = if r.center().x <= x(clock.t) { done } else { rest };
-        ui.painter().rect_filled(r, 1.0, color);
-    }
-    for &t in &axis.made {
-        ui.painter().circle_filled(pos2(x(t as f32), track.bottom() + 2.0), 3.5, CORAL);
-    }
-    let head = Rect::from_center_size(pos2(x(clock.t), track.center().y), vec2(3.0, 48.0));
-    ui.painter().rect_filled(head, 1.5, front);
-
-    let y = bar.top() + 16.0;
-    let mut at = track.left();
-    for (i, tall) in [5.0, 11.0, 8.0].into_iter().enumerate() {
-        let left = at + i as f32 * 5.0;
-        let r = Rect::from_min_max(pos2(left, y + 5.0 - tall), pos2(left + 3.0, y + 5.0));
-        ui.painter().rect_filled(r, 0.0, front);
-    }
-    at = text(ui, pos2(at + 20.0, y), Align2::LEFT_CENTER, "成交次数", 13.0, front).right();
-    ui.painter().circle_filled(pos2(at + 24.0, y), 4.0, CORAL);
-    text(ui, pos2(at + 34.0, y), Align2::LEFT_CENTER, "合作做成工具", 13.0, front);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::record::tests::sample;
-
-    /// 在 1440×900 的界面上依次点击，返回结束时的时钟。
-    fn click(points: &[(f32, f32)]) -> Clock {
-        let axis = Axis::new(&sample());
-        let mut clock = Clock { t: 100.0, playing: false, speed: 0, last: 240 };
-        let ctx = egui::Context::default();
-        install(&ctx);
-        let mut frame = |events: Vec<egui::Event>| {
-            let screen = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
-            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
-            let _ = ctx.run_ui(input, |ui| {
-                ui.interact(screen, ui.id().with("scene"), Sense::click_and_drag());
-                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(screen));
-                timeline(&mut ui, &axis, &mut clock, 240, INK, 1.0, 0.0);
-            });
-        };
-        frame(vec![]);
-        for &(x, y) in points {
-            let pos = pos2(x, y);
-            frame(vec![egui::Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                let button = egui::PointerButton::Primary;
-                let modifiers = Default::default();
-                frame(vec![egui::Event::PointerButton { pos, button, pressed, modifiers }]);
-            }
-        }
-        clock
-    }
-
-    #[test]
-    fn each_control_does_only_its_own_job() {
-        let c = click(&[(1368.0, 843.0)]);
-        assert_eq!((c.t, c.speed, c.playing), (100.0, 1, false));
-        let c = click(&[(1368.0, 843.0), (1368.0, 843.0)]);
-        assert_eq!((c.t, c.speed, c.playing), (100.0, 2, false));
-        let c = click(&[(62.0, 843.0)]);
-        assert_eq!((c.t, c.speed, c.playing), (100.0, 0, true));
-        let c = click(&[(709.5, 843.0)]);
-        assert!((c.t - 120.0).abs() < 1.0 && c.speed == 0 && !c.playing, "{}", c.t);
+    bowl(ui, pos2(49.0, 78.0));
+    let hungry = record.frames[shown].hungry();
+    let deals = record.trades(0..shown + 1).count();
+    let words = format!("{hungry} 人在挨饿，成交过 {deals} 次");
+    text(ui, pos2(66.0, 78.0), Align2::LEFT_CENTER, &words, 15.0, front);
+    if let Some(words) = verdict(record, shown) {
+        text(ui, pos2(40.0, 94.0), Align2::LEFT_TOP, &words, 15.0, front);
     }
 }

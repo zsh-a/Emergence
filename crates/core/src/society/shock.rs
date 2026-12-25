@@ -1,4 +1,4 @@
-//! 从外部对世界动一次手。只供对照实验使用，规则本身从不触发。
+//! 从外部对世界动一次手，由对照实验或玩家发起；规则本身从不触发。
 
 use super::*;
 
@@ -31,19 +31,12 @@ impl Society {
         let crowd =
             |p: &Pos| self.residents.iter().filter(|r| distance(r.pos, *p) <= REACH).count();
         let busiest = tiles().max_by_key(crowd).expect("地图不为空");
-        let hit = |c: Pos, s: &Site| usize::from(s.good) == FOOD && distance(c, s.pos) <= FIELD;
-        let dense = |c: &Pos| self.sites.iter().filter(|s| hit(*c, s)).count();
-        let vacant = |center: Pos, count: usize| {
-            let mut free: Vec<Pos> =
-                tiles().filter(|p| self.sites.iter().all(|s| s.pos != *p)).collect();
-            free.sort_by_key(|p| distance(*p, center));
-            free.truncate(count);
-            free
-        };
         match shock {
             Shock::Blight => {
-                let center = tiles().max_by_key(dense).expect("地图不为空");
-                self.sites.extract_if(.., |s| hit(center, s)).map(|s| s.pos).collect()
+                let dense = |c: &Pos| self.field(*c).len();
+                let gone = self.field(tiles().max_by_key(dense).expect("地图不为空"));
+                self.close(&gone);
+                gone
             }
             Shock::Tools => {
                 let mut near: Vec<usize> = (0..self.residents.len()).collect();
@@ -56,7 +49,7 @@ impl Society {
                 vec![busiest]
             }
             Shock::Iron => {
-                let free = vacant(busiest, VEIN);
+                let free = self.vacant(busiest, VEIN);
                 self.open(IRON, &free);
                 free
             }
@@ -70,11 +63,39 @@ impl Society {
                     Shock::Relief => tiles().max_by_key(hungry).expect("地图不为空"),
                     _ => busiest,
                 };
-                let free = vacant(center, tiles().map(|c| dense(&c)).max().unwrap_or(0));
+                let free = self.vacant(center, self.largest_field());
                 self.open(FOOD, &free);
                 free
             }
         }
+    }
+
+    /// `center` 一带的麦田。
+    pub fn field(&self, center: Pos) -> Vec<Pos> {
+        let near = |s: &&Site| usize::from(s.good) == FOOD && distance(center, s.pos) <= FIELD;
+        self.sites.iter().filter(near).map(|s| s.pos).collect()
+    }
+
+    /// 最密的一片麦田有几格。
+    pub fn largest_field(&self) -> usize {
+        let size = self.params.size;
+        let tiles = (0..size).flat_map(|x| (0..size).map(move |y| [x, y]));
+        tiles.map(|c| self.field(c).len()).max().unwrap_or(0)
+    }
+
+    /// 离 `center` 最近的若干没有资源的格子。
+    pub fn vacant(&self, center: Pos, count: usize) -> Vec<Pos> {
+        let size = self.params.size;
+        let tiles = (0..size).flat_map(|x| (0..size).map(move |y| [x, y]));
+        let mut free: Vec<Pos> = tiles.filter(|p| self.sites.iter().all(|s| s.pos != *p)).collect();
+        free.sort_by_key(|p| distance(*p, center));
+        free.truncate(count);
+        free
+    }
+
+    /// 资源点连同存量永久消失。
+    pub fn close(&mut self, tiles: &[Pos]) {
+        self.sites.retain(|s| !tiles.contains(&s.pos));
     }
 
     /// 在空格上开出存量充足的资源点；用于新增，也用于把枯掉的麦田原地种回来。
