@@ -1,8 +1,8 @@
 //! E02 的观察指标与三因素对照。
 
 use super::batch::{Condition, Contrast, Plan};
-use super::sim::TickRecord;
-use super::{Measure, Observer, Rule, Study, StudyConfig, WorldParams, world_error};
+use super::sim::{Sim, TickRecord};
+use super::{Measure, Observer, Rule, Study, StudyConfig, SupportOf, WorldParams, world_error};
 use crate::error::{Result, RuntimeError};
 use emergence_core::AgentId;
 use emergence_core::division::{
@@ -101,10 +101,11 @@ fn params(config: &StudyConfig) -> DivisionParams {
 }
 
 impl Study for Division {
+    type Sim = Sim<Self>;
     type Observer = DivisionObserver;
     const TITLE: &'static str = "E02 分工是否值得";
 
-    fn from_params(params: &WorldParams) -> Result<Self> {
+    fn from_params(params: &WorldParams, _: u64) -> Result<Self> {
         match params {
             WorldParams::Division(p) => Division::new(p.clone()).map_err(world_error),
             _ => Err(RuntimeError::Config("配置不是 E02 场景".into())),
@@ -115,7 +116,7 @@ impl Study for Division {
         DivisionObserver::default()
     }
 
-    fn rules() -> &'static [Rule] {
+    fn rules() -> &'static [Rule<SupportOf<Self>>] {
         &[Rule { key: "autarky", label: "自给参照规则", support: autarky }]
     }
 
@@ -192,10 +193,6 @@ impl Study for Division {
         variant("long", "半衰期 24 时段", |c| c.policy.half_life_ticks = 24.0);
         variant("short", "半衰期 1 时段", |c| c.policy.half_life_ticks = 1.0);
         Plan { conditions, contrasts }
-    }
-
-    fn action_name(_: u32, action: u8) -> &'static str {
-        ACTION_NAMES[action as usize]
     }
 
     fn notes(base: &StudyConfig) -> Vec<String> {

@@ -35,6 +35,9 @@ pub fn dispatch(command: Command) -> Result<()> {
             None => trace(&run, agent.map(AgentId), from, min_relays),
         },
         Command::Fixture { config } => fixture(&Config::load(&config)?),
+        Command::Bench { config, rounds } if StudyConfig::handles(&config)? => {
+            crate::bench::study(&config, rounds)
+        }
         Command::Bench { config, rounds } => crate::bench::run(&Config::load(&config)?, rounds),
     }
 }

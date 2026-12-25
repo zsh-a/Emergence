@@ -1,7 +1,6 @@
 //! 因素对照批跑：每个条件独立从零训练，冻结后在共享的评估随机流上比较。
 
-use super::sim::{Actor, Sim};
-use super::{Measure, Observer, Study, StudyConfig};
+use super::{Measure, Observer, Record, Simulation, Study, StudyConfig};
 use crate::error::{Result, RuntimeError};
 use crate::experiment::Difference;
 use crate::sim::{Mode, Seeds};
@@ -120,34 +119,32 @@ pub struct StudyReport {
     pub deviations: Vec<Deviation>,
 }
 
-pub fn evaluate<W: Study>(mut sim: Sim<W>, ticks: u64) -> Result<(Vec<Measure>, Vec<f64>)> {
+pub fn evaluate<W: Study>(mut sim: W::Sim, ticks: u64) -> Result<(Vec<Measure>, Vec<f64>)> {
     let mut observer = sim.world().observer();
-    let mut total = vec![0.0; sim.world().population()];
+    let mut total = vec![0.0; sim.population()];
     let (mut drawn, mut open) = (0u32, 0u32);
     for _ in 0..ticks {
         let record = sim.step()?;
-        total.iter_mut().zip(&record.rewards).for_each(|(t, r)| *t += r / ticks as f64);
-        // 有多个合法动作却没有唯一选择：估值并列，由抽签决定
-        for p in record.picks.iter().filter(|p| p.cue.legal.count_ones() > 1) {
-            open += 1;
-            drawn += u32::from(p.probability < 1.0);
-        }
+        total.iter_mut().zip(record.rewards()).for_each(|(t, r)| *t += r / ticks as f64);
+        let ties = record.ties();
+        drawn += ties.0;
+        open += ties.1;
         observer.observe(sim.world(), &record);
     }
-    sim.world().audit().map_err(RuntimeError::Archive)?;
+    sim.audit()?;
     let mut measures = observer.finish();
     measures.push(Measure::new("抽签决定的决策占比", drawn, open));
     Ok((measures, total))
 }
 
-pub fn train<W: Study>(config: &Arc<StudyConfig>, seed: u64) -> Result<Sim<W>> {
-    let world = W::from_params(&config.world)?;
-    let mut sim = Sim::learner(config.clone(), world, Seeds::same(seed), Mode::training())?;
+pub fn train<W: Study>(config: &Arc<StudyConfig>, seed: u64) -> Result<W::Sim> {
+    let world = W::from_params(&config.world, seed)?;
+    let mut sim = W::Sim::learner(config.clone(), world, Seeds::same(seed), Mode::training())?;
     for _ in 0..config.experiment.training_ticks {
         sim.step()?;
     }
-    sim.world().audit().map_err(RuntimeError::Archive)?;
-    sim.decide()?;
+    sim.audit()?;
+    sim.close()?;
     Ok(sim)
 }
 
@@ -167,9 +164,12 @@ fn learned<W: Study>(c: &Condition, main: bool, seed: u64) -> Result<(Results, O
     let seeds = streams(&config, seed);
     let frozen = Mode::frozen(e.evaluation_epsilon);
     let run = |world: W, s: Seeds, mode: Mode| {
-        evaluate(Sim::transplant(&policy, config.clone(), world, s, mode)?, e.evaluation_ticks)
+        evaluate::<W>(
+            W::Sim::transplant(&policy, config.clone(), world, s, mode)?,
+            e.evaluation_ticks,
+        )
     };
-    let fresh = || W::from_params(&config.world);
+    let fresh = || W::from_params(&config.world, seed);
     let standard = Evaluation::of(
         seeds.iter().map(|&s| run(fresh()?, s, frozen.clone())).collect::<Result<_>>()?,
     );
@@ -184,7 +184,7 @@ fn learned<W: Study>(c: &Condition, main: bool, seed: u64) -> Result<(Results, O
     let label = format!("{}·继续运行", c.label);
     results.push(("continued".into(), label, Evaluation::of(continued)));
 
-    let n = fresh()?.population();
+    let n = sim.population();
     let mut changes = vec![(0.0, 0.0); 1 + W::rules().len()];
     for (k, &s) in seeds.iter().enumerate() {
         // 每条序列换一名居民，相邻两次跨越半区与奇偶
@@ -193,9 +193,9 @@ fn learned<W: Study>(c: &Condition, main: bool, seed: u64) -> Result<(Results, O
         let (_, before) = run(fresh()?, s, frozen.clone())?;
         for (r, change) in changes.iter_mut().enumerate() {
             let mode = Mode { replaced: vec![AgentId(i as u32)], ..frozen.clone() };
-            let mut sim = Sim::transplant(&policy, config.clone(), fresh()?, s, mode)?;
-            sim.substitute = r.checked_sub(1).map(|r| W::rules()[r]);
-            let (_, after) = evaluate(sim, e.evaluation_ticks)?;
+            let mut sim = W::Sim::transplant(&policy, config.clone(), fresh()?, s, mode)?;
+            sim.substitute(r.checked_sub(1).map(|r| W::rules()[r].support));
+            let (_, after) = evaluate::<W>(sim, e.evaluation_ticks)?;
             change.0 += (after[i] - before[i]) / seeds.len() as f64;
             change.1 += (others(&after) - others(&before)) / seeds.len() as f64;
         }
@@ -212,11 +212,11 @@ fn reference<W: Study>(config: &StudyConfig, index: usize, seed: u64) -> Result<
     let runs = streams(config, seed)
         .into_iter()
         .map(|s| {
-            let actor = index.checked_sub(1).map_or(Actor::Random, |i| Actor::Rule(W::rules()[i]));
-            let world = W::from_params(&config.world)?;
+            let rule = index.checked_sub(1).map(|i| W::rules()[i].support);
+            let world = W::from_params(&config.world, seed)?;
             let mode = Mode::frozen(0.0);
-            let sim = Sim::with_actor(shared.clone(), world, actor, s, mode);
-            evaluate(sim, config.experiment.evaluation_ticks)
+            let sim = W::Sim::reference(shared.clone(), world, rule, s, mode);
+            evaluate::<W>(sim, config.experiment.evaluation_ticks)
         })
         .collect::<Result<_>>()?;
     Ok(vec![(key.into(), label.into(), Evaluation::of(runs))])

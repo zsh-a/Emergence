@@ -2,6 +2,7 @@ use crate::config::LearningConfig;
 use crate::error::{IoContext, Result, RuntimeError};
 use emergence_core::delivery::DeliveryParams;
 use emergence_core::division::DivisionParams;
+use emergence_core::society::SocietyParams;
 use emergence_learning::SarsaConfig;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -13,6 +14,8 @@ pub enum WorldParams {
     Division(DivisionParams),
     #[serde(rename = "E03_delivery")]
     Delivery(DeliveryParams),
+    #[serde(rename = "M5_society")]
+    Society(SocietyParams),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,7 +73,7 @@ impl StudyConfig {
         let table: toml::Table =
             text.parse().map_err(|e: toml::de::Error| RuntimeError::Config(e.to_string()))?;
         let name = table.get("world").and_then(|w| w.get("scenario")).and_then(|s| s.as_str());
-        Ok(name.is_some_and(|n| n.starts_with("E02") || n.starts_with("E03")))
+        Ok(name.is_some_and(|n| ["E02", "E03", "M5"].iter().any(|p| n.starts_with(p))))
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -78,6 +81,7 @@ impl StudyConfig {
         match &self.world {
             WorldParams::Division(p) => errors.extend(p.validate().err()),
             WorldParams::Delivery(p) => errors.extend(p.validate().err()),
+            WorldParams::Society(p) => errors.extend(p.validate().err()),
         }
         let mut require = |ok: bool, message: &str| {
             if !ok {

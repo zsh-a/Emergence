@@ -1,12 +1,11 @@
 //! 单次运行归档：清单、分段记录与检查点，可用同一构建逐时段重演。
 
-use super::sim::{Sim, Snapshot, TickRecord};
-use super::{Study, StudyConfig};
+use super::{Record, RecordOf, Simulation, Study, StudyConfig};
 use crate::archive::{self, Range, Section};
 use crate::error::{IoContext, Result, RuntimeError};
 use crate::sim::{Mode, Seeds};
 use crate::storage::{self, Build};
-use emergence_core::{Detail, RNG_ALGORITHM};
+use emergence_core::RNG_ALGORITHM;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,33 +65,29 @@ fn boundaries(m: &StudyManifest) -> Vec<u64> {
     ends
 }
 
-fn start<W: Study>(m: &StudyManifest) -> Result<Sim<W>> {
-    let world = W::from_params(&m.config.world)?;
+fn start<W: Study>(m: &StudyManifest) -> Result<W::Sim> {
+    let world = W::from_params(&m.config.world, m.seed)?;
     let config = Arc::new(m.config.clone());
-    let mut sim = Sim::learner(config, world, Seeds::same(m.seed), Mode::training())?;
-    sim.detail = Detail::Scalars;
+    let mut sim = W::Sim::learner(config, world, Seeds::same(m.seed), Mode::training())?;
+    sim.keep_updates();
     Ok(sim)
 }
 
-/// 训练结束后从同一世界继续，冻结参数并关闭探索。
-fn freeze<W: Study>(m: &StudyManifest, sim: Sim<W>) -> Result<Sim<W>> {
-    let mut s: Snapshot<W> = sim.snapshot()?;
-    s.mode = Mode::frozen(m.config.experiment.evaluation_epsilon);
-    Sim::restore(Arc::new(m.config.clone()), s)
-}
+type SnapshotOf<W> = <<W as Study>::Sim as Simulation>::Snapshot;
 
 fn replay<W: Study>(
     m: &StudyManifest,
-    mut each: impl FnMut(u64, Vec<TickRecord<W::Event>>, Snapshot<W>) -> Result<()>,
+    mut each: impl FnMut(u64, Vec<RecordOf<W>>, SnapshotOf<W>) -> Result<()>,
 ) -> Result<()> {
     let mut sim = start::<W>(m)?;
     let mut done = 0;
     for end in boundaries(m) {
         if done == m.training_ticks {
-            sim = freeze(m, sim)?;
+            // 训练结束后从同一世界继续，冻结参数
+            sim = sim.freeze(m.config.experiment.evaluation_epsilon)?;
         }
         let records = (done..end).map(|_| sim.step()).collect::<Result<Vec<_>>>()?;
-        sim.world().audit().map_err(RuntimeError::Archive)?;
+        sim.audit()?;
         each(end, records, sim.snapshot()?)?;
         done = end;
     }
@@ -134,17 +129,12 @@ pub fn record<W: Study>(
     for sub in ["events", "checkpoints"] {
         fs::create_dir_all(dir.join(sub)).context(|| format!("创建 {}", dir.display()))?;
     }
-    let world = W::from_params(&config.world)?;
-    let space = world.space();
-    let n = world.population() as u64;
-    // 每条决策：估值 + 定长字段与事件；每个检查点：Q、Z 两个 f32 张量
-    let log = end * n * (space.actions as u64 * 4 + 90);
-    let tensors = boundaries(&m).len() as u64 * n * (space.states * space.actions) as u64 * 8;
-    storage::require_space(&dir, log + tensors)?;
+    let (log, checkpoint) = start::<W>(&m)?.footprint();
+    storage::require_space(&dir, end * log + boundaries(&m).len() as u64 * checkpoint)?;
     let text = toml::to_string_pretty(&m).map_err(|e| RuntimeError::Archive(e.to_string()))?;
     archive::write_atomic(&dir.join("manifest.toml"), text.as_bytes())?;
     replay::<W>(&m, |end, records, snapshot| {
-        let r = range(records[0].tick, end);
+        let r = range(records[0].tick(), end);
         let bytes = archive::encode(Section::Events, r, &records)?;
         archive::write_atomic(&segment_path(&dir, "events", end), &bytes)?;
         let bytes = archive::encode(Section::Checkpoint, range(end, end), &snapshot)?;
@@ -157,18 +147,17 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).context(|| format!("读取 {}", path.display()))
 }
 
-pub fn load<W: Study>(path: &Path) -> Result<Vec<TickRecord<W::Event>>> {
+pub fn load<W: Study>(path: &Path) -> Result<Vec<RecordOf<W>>> {
     let m = manifest(path)?;
-    let mut all: Vec<TickRecord<W::Event>> = Vec::new();
+    let mut all: Vec<RecordOf<W>> = Vec::new();
     for end in boundaries(&m) {
         let bytes = read(&segment_path(path, "events", end))?;
-        let (_, records): (_, Vec<TickRecord<W::Event>>) =
-            archive::decode(Section::Events, &bytes)?;
+        let (_, records): (_, Vec<RecordOf<W>>) = archive::decode(Section::Events, &bytes)?;
         all.extend(records);
     }
-    match all.iter().zip(1..).find(|(r, t)| r.tick != *t) {
+    match all.iter().zip(1..).find(|(r, t)| r.tick() != *t) {
         Some((r, t)) => {
-            Err(RuntimeError::Archive(format!("记录不连续：应为第 {t} 时段，实为 {}", r.tick)))
+            Err(RuntimeError::Archive(format!("记录不连续：应为第 {t} 时段，实为 {}", r.tick())))
         }
         None => Ok(all),
     }
@@ -187,15 +176,15 @@ pub fn verify<W: Study>(path: &Path) -> Result<(u64, usize)> {
     let mut checkpoints = 0;
     replay::<W>(&m, |end, records, snapshot| {
         let bytes = read(&segment_path(path, "events", end))?;
-        let (_, stored): (_, Vec<TickRecord<W::Event>>) = archive::decode(Section::Events, &bytes)?;
+        let (_, stored): (_, Vec<RecordOf<W>>) = archive::decode(Section::Events, &bytes)?;
         if let Some((_, r)) = stored.iter().zip(&records).find(|(a, b)| a != b) {
-            return Err(RuntimeError::Archive(format!("第 {} 时段与重演不一致", r.tick)));
+            return Err(RuntimeError::Archive(format!("第 {} 时段与重演不一致", r.tick())));
         }
         if stored.len() != records.len() {
             return Err(RuntimeError::Archive(format!("截至第 {end} 时段的段长度不符")));
         }
         let bytes = read(&segment_path(path, "checkpoints", end))?;
-        let (_, stored): (_, Snapshot<W>) = archive::decode(Section::Checkpoint, &bytes)?;
+        let (_, stored): (_, SnapshotOf<W>) = archive::decode(Section::Checkpoint, &bytes)?;
         if stored != snapshot {
             return Err(RuntimeError::Archive(format!("第 {end} 时段检查点与重演不一致")));
         }

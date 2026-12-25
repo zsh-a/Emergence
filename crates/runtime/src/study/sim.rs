@@ -1,6 +1,6 @@
 //! 变时长独立 SARSA(λ) 的唯一推进函数。居民只在自己有决策时更新。
 
-use super::{Rule, StudyConfig, world_error};
+use super::{Record, Simulation, StudyConfig, world_error};
 use crate::error::{Result, RuntimeError};
 use crate::sim::{Mode, Seeds};
 use emergence_core::tabular::{Cue, Environment, Experience, Pick, uniform_pick};
@@ -11,11 +11,13 @@ use std::sync::Arc;
 
 const FAINT_TRACE_INTERVAL: u64 = 64;
 
+type Support = fn(&Cue) -> u32;
+
 pub enum Actor {
     Learned(Box<TabularSarsa>),
     /// 合法动作中均匀抽样。
     Random,
-    Rule(Rule),
+    Rule(Support),
 }
 
 /// 已执行、等待下一次决策才能完成更新的经验。
@@ -61,7 +63,7 @@ pub struct Sim<W: Environment> {
     decided: Option<(Vec<Pick>, Vec<UpdateRecord>)>,
     pub detail: Detail,
     /// 被替换者改用的参照规则，缺省为随机。
-    pub substitute: Option<Rule>,
+    pub substitute: Option<Support>,
 }
 
 impl<W: Environment> Sim<W> {
@@ -166,15 +168,13 @@ impl<W: Environment> Sim<W> {
             Actor::Random => {
                 cues.iter().zip(&mut rngs).map(|(c, rng)| uniform_pick(*c, u32::MAX, rng)).collect()
             }
-            Actor::Rule(rule) => cues
-                .iter()
-                .zip(&mut rngs)
-                .map(|(c, rng)| uniform_pick(*c, (rule.support)(c), rng))
-                .collect(),
+            Actor::Rule(rule) => {
+                cues.iter().zip(&mut rngs).map(|(c, rng)| uniform_pick(*c, rule(c), rng)).collect()
+            }
         };
         for pick in &mut picks {
             if self.mode.replaced.contains(&pick.cue.agent) {
-                let support = self.substitute.map_or(u32::MAX, |r| (r.support)(&pick.cue));
+                let support = self.substitute.map_or(u32::MAX, |r| r(&pick.cue));
                 *pick = uniform_pick(pick.cue, support, &mut stream(&pick.cue));
             }
         }
@@ -240,5 +240,103 @@ impl<W: Environment> Sim<W> {
             rewards: out.rewards,
             events: out.events,
         })
+    }
+}
+
+impl<E> Record for TickRecord<E>
+where
+    E: Clone + PartialEq + Serialize + serde::de::DeserializeOwned + Send,
+{
+    fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    fn rewards(&self) -> &[f64] {
+        &self.rewards
+    }
+
+    fn ties(&self) -> (u32, u32) {
+        let open = self.picks.iter().filter(|p| p.cue.legal.count_ones() > 1);
+        open.fold((0, 0), |(drawn, all), p| (drawn + u32::from(p.probability < 1.0), all + 1))
+    }
+}
+
+impl<W: Environment> Simulation for Sim<W> {
+    type World = W;
+    type Record = TickRecord<W::Event>;
+    type Snapshot = Snapshot<W>;
+    type Policy = PolicySnapshot;
+    type Support = Support;
+
+    fn learner(config: Arc<StudyConfig>, world: W, seeds: Seeds, mode: Mode) -> Result<Self> {
+        Sim::learner(config, world, seeds, mode)
+    }
+
+    fn reference(
+        config: Arc<StudyConfig>,
+        world: W,
+        support: Option<Support>,
+        seeds: Seeds,
+        mode: Mode,
+    ) -> Self {
+        Self::with_actor(config, world, support.map_or(Actor::Random, Actor::Rule), seeds, mode)
+    }
+
+    fn transplant(
+        policy: &PolicySnapshot,
+        config: Arc<StudyConfig>,
+        world: W,
+        seeds: Seeds,
+        mode: Mode,
+    ) -> Result<Self> {
+        Sim::transplant(policy, config, world, seeds, mode)
+    }
+
+    fn freeze(self, epsilon: f64) -> Result<Self> {
+        let mut s = self.snapshot()?;
+        s.mode = Mode::frozen(epsilon);
+        Sim::restore(self.config, s)
+    }
+
+    fn substitute(&mut self, support: Option<Support>) {
+        self.substitute = support;
+    }
+
+    fn keep_updates(&mut self) {
+        self.detail = Detail::Scalars;
+    }
+
+    fn world(&self) -> &W {
+        &self.world
+    }
+
+    fn population(&self) -> usize {
+        self.world.population()
+    }
+
+    fn audit(&self) -> Result<()> {
+        self.world.audit().map_err(RuntimeError::Archive)
+    }
+
+    fn policy(&self) -> Result<PolicySnapshot> {
+        Sim::policy(self)
+    }
+
+    fn snapshot(&self) -> Result<Snapshot<W>> {
+        Sim::snapshot(self)
+    }
+
+    fn step(&mut self) -> Result<Self::Record> {
+        Sim::step(self)
+    }
+
+    fn close(&mut self) -> Result<()> {
+        self.decide()
+    }
+
+    fn footprint(&self) -> (u64, u64) {
+        let (space, n) = (self.world.space(), self.world.population() as u64);
+        // 估值加定长字段与事件；检查点含 Q、Z 两个 f32 张量
+        (n * (space.actions as u64 * 4 + 90), n * (space.states * space.actions) as u64 * 8)
     }
 }

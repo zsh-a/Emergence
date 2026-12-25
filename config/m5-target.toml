@@ -1,0 +1,42 @@
+# M5 的初始目标规模（设计稿 5.3 节）：64×64 网格、200 人。其余与 m5.toml 相同，用于性能测量。
+[world]
+scenario = "M5_society"
+agents = 200
+size = 64
+speed = 2
+regional = true
+decay = 300
+regrow = 6
+trade = true
+max_quantity = 4
+reply_costs_tick = true
+joint = true
+team_advantage = true
+pool = true
+pool_term = 0
+retain = true
+share_tools = true
+
+[learning]
+framework = "burn"
+backend = "ndarray"
+dtype = "f32"
+
+# 学习参数由调试种子上的能力检验选定，不参考交易或组织指标，见 docs/m5-record.md
+[policy]
+alpha = 0.03
+half_life_ticks = 32.0
+lambda = 0.80
+optimism_per_tick = 1.0
+epsilon_start = 0.30
+epsilon_end = 0.05
+epsilon_linear_decay_ticks = 90000
+
+[experiment]
+training_ticks = 120000
+pilot_seeds = [0, 1, 2, 3, 4]
+report_seed_start = 100
+report_seed_count = 30
+evaluation_streams = 5
+evaluation_ticks = 2400
+evaluation_epsilon = 0.0

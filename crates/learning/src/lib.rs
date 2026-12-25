@@ -4,12 +4,14 @@
 
 mod backend;
 mod baseline;
+mod linear;
 mod sarsa;
 mod table;
 mod tabular;
 
 pub use backend::{BURN_VERSION, BackendKind};
 pub use baseline::{Myopic, UniformRandom};
+pub use linear::{LinearSarsa, LinearSnapshot, Micro};
 pub use sarsa::{BurnSarsa, SarsaConfig};
 pub use tabular::TabularSarsa;
 

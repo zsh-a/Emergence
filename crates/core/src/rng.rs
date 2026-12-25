@@ -18,6 +18,8 @@ pub enum Purpose {
     Bootstrap = 4,
     /// 多人争用同一对象时的抽签。
     Conflict = 5,
+    /// 地图与出生点。
+    Map = 6,
 }
 
 pub struct PrivateRng(ChaCha8Rng);

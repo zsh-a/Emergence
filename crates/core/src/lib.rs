@@ -11,6 +11,8 @@ pub mod ids;
 pub mod policy;
 pub mod rng;
 pub mod scenario;
+pub mod society;
+pub mod staged;
 pub mod tabular;
 pub mod world;
 

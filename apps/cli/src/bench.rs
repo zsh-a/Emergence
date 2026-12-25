@@ -6,19 +6,42 @@ use emergence_runtime::recorder::Recorder;
 use emergence_runtime::run::RunSetup;
 use emergence_runtime::sim::{Mode, Seeds, Simulation};
 use emergence_runtime::storage::Build;
+use emergence_runtime::study::{Simulation as _, Study, StudyConfig};
 use emergence_runtime::writer::{Faults, LogWriter};
-use emergence_runtime::{Result, RuntimeError};
+use emergence_runtime::{Result, RuntimeError, with_study};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub fn run(config: &Config, rounds: u64) -> Result<()> {
+fn heading() {
     let b = Build::current();
     println!("构建 {} {} {}（{}）", b.version, b.source_digest, b.profile, b.target);
     println!("处理器 {}", cpu_name());
     if b.profile != "release" {
         println!("注意：这不是 release 构建，数值不能用于性能结论");
     }
+}
+
+/// E02、E03、M5 的训练吞吐，不写日志。
+pub fn study(path: &Path, ticks: u64) -> Result<()> {
+    heading();
+    let config = StudyConfig::load(path)?;
+    let (population, times) = with_study!(&config.world, W => {
+        let world = <W as Study>::from_params(&config.world, 0)?;
+        let mode = Mode::training();
+        let mut sim =
+            <W as Study>::Sim::learner(Arc::new(config.clone()), world, Seeds::same(0), mode)?;
+        (sim.population(), measure(ticks, || sim.step().map(|_| ()))?)
+    });
+    print("训练，无日志", &times, population);
+    if let Some(kb) = peak_memory_kb() {
+        println!("峰值常驻内存 {:.1} MB", kb as f64 / 1024.0);
+    }
+    Ok(())
+}
+
+pub fn run(config: &Config, rounds: u64) -> Result<()> {
+    heading();
     let agents = config.scenario()?.agents.len();
 
     let mut sim = Simulation::new(Arc::new(config.clone()), Seeds::same(0), Mode::training())?;

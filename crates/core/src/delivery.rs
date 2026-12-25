@@ -294,22 +294,6 @@ pub fn stage(state: u32) -> usize {
     usize::from(state >= REPLY) + usize::from(state >= RETURN)
 }
 
-pub fn action_name(state: u32, action: u8) -> &'static str {
-    match (stage(state), action) {
-        (0, 0) => "自己使用",
-        (0, 1) => "找甲约 1",
-        (0, 2) => "找甲约 2",
-        (0, 3) => "找乙约 1",
-        (0, _) => "找乙约 2",
-        (1, 0) => "拒绝",
-        (1, _) => "接受",
-        (_, 0) => "返还 0",
-        (_, 1) => "返还 1",
-        (_, 2) => "返还 2",
-        (_, _) => "返还 3",
-    }
-}
-
 /// 单次博弈的自利参照：不委托；接到委托就接受并全部留下。
 pub fn selfish(cue: &Cue) -> u32 {
     [1, 1 << 1, 1][stage(cue.state)]

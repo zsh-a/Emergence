@@ -1,13 +1,13 @@
 //! E03 的关系指标与对照。观察器始终按真实身份统计，匿名只影响居民看到的内容。
 
 use super::batch::{Condition, Contrast, Plan};
-use super::sim::TickRecord;
-use super::{Measure, Observer, Rule, Study, StudyConfig, WorldParams, world_error};
+use super::sim::{Sim, TickRecord};
+use super::{Measure, Observer, Rule, Study, StudyConfig, SupportOf, WorldParams, world_error};
 use crate::error::{Result, RuntimeError};
 use emergence_core::AgentId;
 use emergence_core::delivery::{
-    Delivery, DeliveryEvent, DeliveryParams, OUTPUT, SoloReason, TICKS_PER_CYCLE, action_name,
-    reciprocal, selfish,
+    Delivery, DeliveryEvent, DeliveryParams, OUTPUT, SoloReason, TICKS_PER_CYCLE, reciprocal,
+    selfish,
 };
 use emergence_core::tabular::Environment;
 use std::collections::BTreeMap;
@@ -149,10 +149,11 @@ fn params(config: &StudyConfig) -> DeliveryParams {
 }
 
 impl Study for Delivery {
+    type Sim = Sim<Self>;
     type Observer = DeliveryObserver;
     const TITLE: &'static str = "E03 延迟交付与长期合作";
 
-    fn from_params(params: &WorldParams) -> Result<Self> {
+    fn from_params(params: &WorldParams, _: u64) -> Result<Self> {
         match params {
             WorldParams::Delivery(p) => Delivery::new(p.clone()).map_err(world_error),
             _ => Err(RuntimeError::Config("配置不是 E03 场景".into())),
@@ -163,7 +164,7 @@ impl Study for Delivery {
         DeliveryObserver::default()
     }
 
-    fn rules() -> &'static [Rule] {
+    fn rules() -> &'static [Rule<SupportOf<Self>>] {
         &[
             Rule { key: "selfish", label: "单次自利参照", support: selfish },
             Rule { key: "reciprocal", label: "互惠参照规则", support: reciprocal },
@@ -201,10 +202,6 @@ impl Study for Delivery {
         add("zero_init", "零初值", &|c| c.policy.optimism_per_tick = 0.0);
         add("no_traces", "关闭资格迹", &|c| c.policy.lambda = 0.0);
         Plan { conditions, contrasts }
-    }
-
-    fn action_name(state: u32, action: u8) -> &'static str {
-        action_name(state, action)
     }
 
     fn notes(base: &StudyConfig) -> Vec<String> {
