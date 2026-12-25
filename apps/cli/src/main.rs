@@ -100,6 +100,26 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// 模拟玩家打一场荒年：麦田接连枯掉，比较把有限的种子种在哪里、何时种
+    Famine {
+        #[arg(long, default_value = "config/m5.toml")]
+        config: PathBuf,
+        /// 使用锁定的报告种子，默认只用调试种子
+        #[arg(long)]
+        report: bool,
+        /// 每个训练世界的局数
+        #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u64).range(1..))]
+        games: u64,
+        /// 每局有几份麦种，一份种一片
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=5))]
+        packs: u8,
+        /// 达标线：整局比开局前平均最多多几人挨饿；默认取“随便种”的中位数
+        #[arg(long, allow_negative_numbers = true)]
+        line: Option<f64>,
+        /// 另存 JSON 结果
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// 校验归档并逐轮重演比对
     Verify { run: PathBuf },
     /// 回溯一次消费的取得链，或追踪一件物品

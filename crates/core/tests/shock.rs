@@ -88,3 +88,17 @@ fn sown_fields_match_the_blighted_one_and_can_be_restored() {
         rest(&mut w);
     }
 }
+
+#[test]
+fn the_neediest_place_is_far_from_wheat_and_near_people() {
+    let mut w = world();
+    for r in w.residents_mut() {
+        r.pos = [15, 15];
+    }
+    let near = |w: &Society| {
+        let food = w.sites().iter().filter(|s| usize::from(s.good) == FOOD);
+        food.map(|s| distance(s.pos, [15, 15])).min().unwrap()
+    };
+    assert!(near(&w) > 0);
+    assert_eq!(w.neediest(), [15, 15]);
+}

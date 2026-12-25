@@ -2,7 +2,9 @@
 
 use emergence_runtime::core::AgentId;
 use emergence_runtime::core::village::Village;
-use emergence_runtime::study::{StudyConfig, WorldParams, batch, playtest, report, shock, store};
+use emergence_runtime::study::{
+    StudyConfig, WorldParams, batch, famine, playtest, report, shock, store,
+};
 use emergence_runtime::{Result, RuntimeError, archive, storage, with_study};
 use std::path::Path;
 use std::time::Instant;
@@ -69,6 +71,28 @@ pub fn shock(config: &Path, locked: bool, games: u64, out: Option<&Path>) -> Res
     let result = shock::run(&config, &seeds, games)?;
     println!("{}", shock::markdown(&result));
     println!("\n用时 {:.1} 秒", started.elapsed().as_secs_f64());
+    if let Some(path) = out {
+        storage::write_json(path, &result)?;
+        println!("结果保存在 {}", path.display());
+    }
+    Ok(())
+}
+
+pub fn famine(
+    config: &Path,
+    locked: bool,
+    games: u64,
+    packs: usize,
+    line: Option<f64>,
+    out: Option<&Path>,
+) -> Result<()> {
+    let config = StudyConfig::load(config)?;
+    if !matches!(config.world, WorldParams::Society(_)) {
+        return Err(RuntimeError::Config("只有 M5 场景可以打荒年".into()));
+    }
+    let seeds = if locked { config.report_seeds() } else { config.experiment.pilot_seeds.clone() };
+    let result = famine::run(&config, &seeds, games, packs, line)?;
+    println!("{}", famine::markdown(&result));
     if let Some(path) = out {
         storage::write_json(path, &result)?;
         println!("结果保存在 {}", path.display());

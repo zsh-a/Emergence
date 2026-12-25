@@ -26,15 +26,11 @@ pub enum Shock {
 impl Society {
     /// 返回受影响的格子。
     pub fn shock(&mut self, shock: Shock) -> Vec<Pos> {
-        let size = self.params.size;
-        let tiles = || (0..size).flat_map(|x| (0..size).map(move |y| [x, y]));
-        let crowd =
-            |p: &Pos| self.residents.iter().filter(|r| distance(r.pos, *p) <= REACH).count();
-        let busiest = tiles().max_by_key(crowd).expect("地图不为空");
+        let busiest = self.busiest();
         match shock {
             Shock::Blight => {
                 let dense = |c: &Pos| self.field(*c).len();
-                let gone = self.field(tiles().max_by_key(dense).expect("地图不为空"));
+                let gone = self.field(self.tiles().max_by_key(dense).expect("地图不为空"));
                 self.close(&gone);
                 gone
             }
@@ -54,20 +50,48 @@ impl Society {
                 free
             }
             Shock::Sow | Shock::Relief => {
-                let hungry = |p: &Pos| {
-                    let near = |r: &&Resident| distance(r.pos, *p) <= FIELD;
-                    let people = self.residents.iter().filter(near);
-                    (people.filter(|r| r.needs[FOOD] < HUNGRY).count(), crowd(p))
-                };
-                let center = match shock {
-                    Shock::Relief => tiles().max_by_key(hungry).expect("地图不为空"),
-                    _ => busiest,
-                };
+                let center = if shock == Shock::Relief { self.hungriest() } else { busiest };
                 let free = self.vacant(center, self.largest_field());
                 self.open(FOOD, &free);
                 free
             }
         }
+    }
+
+    fn tiles(&self) -> impl Iterator<Item = Pos> + use<> {
+        let size = self.params.size;
+        (0..size).flat_map(move |x| (0..size).map(move |y| [x, y]))
+    }
+
+    fn crowd(&self, p: Pos) -> usize {
+        self.residents.iter().filter(|r| distance(r.pos, p) <= REACH).count()
+    }
+
+    /// 身边人最多的一格。
+    pub fn busiest(&self) -> Pos {
+        self.tiles().max_by_key(|p| self.crowd(*p)).expect("地图不为空")
+    }
+
+    /// 身边挨饿的人最多的一格。
+    pub fn hungriest(&self) -> Pos {
+        let hungry = |p: &Pos| {
+            let near = self.residents.iter().filter(|r| distance(r.pos, *p) <= FIELD);
+            (near.filter(|r| r.needs[FOOD] < HUNGRY).count(), self.crowd(*p))
+        };
+        self.tiles().max_by_key(hungry).expect("地图不为空")
+    }
+
+    /// 种在哪里，能让所有人离最近的麦田最近。
+    pub fn neediest(&self) -> Pos {
+        let fields: Vec<Pos> =
+            self.sites.iter().filter(|s| usize::from(s.good) == FOOD).map(|s| s.pos).collect();
+        let far = |r: &Resident| fields.iter().map(|f| distance(r.pos, *f)).min();
+        let now: Vec<u32> = self.residents.iter().map(|r| far(r).unwrap_or(u32::MAX)).collect();
+        let total = |p: &Pos| -> u64 {
+            let people = self.residents.iter().zip(&now);
+            people.map(|(r, &d)| u64::from(d.min(distance(r.pos, *p)))).sum()
+        };
+        self.tiles().min_by_key(total).expect("地图不为空")
     }
 
     /// `center` 一带的麦田。
@@ -78,16 +102,13 @@ impl Society {
 
     /// 最密的一片麦田有几格。
     pub fn largest_field(&self) -> usize {
-        let size = self.params.size;
-        let tiles = (0..size).flat_map(|x| (0..size).map(move |y| [x, y]));
-        tiles.map(|c| self.field(c).len()).max().unwrap_or(0)
+        self.tiles().map(|c| self.field(c).len()).max().unwrap_or(0)
     }
 
     /// 离 `center` 最近的若干没有资源的格子。
     pub fn vacant(&self, center: Pos, count: usize) -> Vec<Pos> {
-        let size = self.params.size;
-        let tiles = (0..size).flat_map(|x| (0..size).map(move |y| [x, y]));
-        let mut free: Vec<Pos> = tiles.filter(|p| self.sites.iter().all(|s| s.pos != *p)).collect();
+        let mut free: Vec<Pos> =
+            self.tiles().filter(|p| self.sites.iter().all(|s| s.pos != *p)).collect();
         free.sort_by_key(|p| distance(*p, center));
         free.truncate(count);
         free

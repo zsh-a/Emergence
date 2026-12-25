@@ -35,6 +35,9 @@ pub fn dispatch(command: Command) -> Result<()> {
         Command::Shock { config, report, games, out } => {
             study::shock(&config, report, games, out.as_deref())
         }
+        Command::Famine { config, report, games, packs, line, out } => {
+            study::famine(&config, report, games, packs.into(), line, out.as_deref())
+        }
         Command::Verify { run } if store::is_study(&run) => study::verify(&run),
         Command::Verify { run } => verify(&run),
         Command::Trace { run, agent, from, .. } if store::is_study(&run) => {

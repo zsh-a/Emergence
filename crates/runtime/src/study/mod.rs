@@ -4,6 +4,7 @@ pub mod batch;
 pub mod config;
 mod delivery;
 mod division;
+pub mod famine;
 pub mod playtest;
 pub mod report;
 pub mod seat;
