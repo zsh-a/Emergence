@@ -11,7 +11,8 @@ use emergence_learning::{LinearSarsa, LinearSnapshot, Micro};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::sync::Arc;
 
-type Support<W> = fn(&<W as StagedEnvironment>::View, &Menu) -> u32;
+/// 参数依次为局部观测、已选前缀、本级选项。
+type Support<W> = fn(&<W as StagedEnvironment>::View, &[u8], &Menu) -> u32;
 
 type Errors = Vec<(AgentId, f32)>;
 
@@ -155,7 +156,8 @@ impl<W: StagedEnvironment> StagedSim<W> {
                 let pick = match rule {
                     None => greedy_pick(cue, &q, epsilon, rng),
                     Some(rule) => {
-                        let support = rule.map_or(u32::MAX, |r| r(&views[*i], menu));
+                        let support =
+                            rule.map_or(u32::MAX, |r| r(&views[*i], &plans[*i].choices, menu));
                         uniform_pick(cue, support, rng)
                     }
                 };
@@ -169,6 +171,11 @@ impl<W: StagedEnvironment> StagedSim<W> {
                     probability: pick.probability,
                     explored: pick.explored,
                 });
+                if replaced {
+                    // 被接管期间的经历不进入该居民的学习
+                    self.due[*i] = Due::default();
+                    continue;
+                }
                 let due = std::mem::take(&mut self.due[*i]);
                 let discount = gamma.powi(due.elapsed as i32) as f32;
                 let lambda = if due.elapsed > 0 { self.config.policy.lambda as f32 } else { 1.0 };
@@ -246,7 +253,11 @@ impl<W: StagedEnvironment> Simulation for StagedSim<W> {
         mode: Mode,
     ) -> Result<Self> {
         let due = vec![Due::default(); world.population()];
-        Self::restore(config, StagedSnapshot { world, policy: policy.clone(), mode, seeds, due })
+        let mut policy = policy.clone();
+        if mode.learning {
+            policy.forget_traces();
+        }
+        Self::restore(config, StagedSnapshot { world, policy, mode, seeds, due })
     }
 
     fn freeze(self, epsilon: f64) -> Result<Self> {
@@ -256,6 +267,11 @@ impl<W: StagedEnvironment> Simulation for StagedSim<W> {
     }
 
     fn substitute(&mut self, support: Option<Support<W>>) {
+        self.substitute = support;
+    }
+
+    fn take_over(&mut self, agent: AgentId, support: Option<Support<W>>) {
+        self.mode.replaced.push(agent);
         self.substitute = support;
     }
 

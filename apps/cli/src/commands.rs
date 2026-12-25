@@ -7,6 +7,7 @@ use emergence_runtime::recorder::Recorder;
 use emergence_runtime::run::{self, Change, RunSetup};
 use emergence_runtime::sim::{RoundRecord, Simulation};
 use emergence_runtime::storage::{self, RunDir};
+use emergence_runtime::study::playtest::Goal;
 use emergence_runtime::study::{StudyConfig, store};
 use emergence_runtime::writer::{Faults, LogWriter};
 use emergence_runtime::{Result, RuntimeError, archive, report};
@@ -24,6 +25,9 @@ pub fn dispatch(command: Command) -> Result<()> {
         }
         Command::Batch { config, report, ablations, jobs, out } => {
             batch(&config, report, ablations, jobs, &out)
+        }
+        Command::Playtest { config, report, rounds, meals, games, out } => {
+            study::playtest(&config, report, Goal { rounds, meals, games }, out.as_deref())
         }
         Command::Verify { run } if store::is_study(&run) => study::verify(&run),
         Command::Verify { run } => verify(&run),

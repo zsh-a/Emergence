@@ -186,6 +186,10 @@ impl<W: Environment> Sim<W> {
             let gamma = self.config.gamma();
             let (mut rows, mut next) = (Vec::new(), Vec::new());
             for pick in &picks {
+                // 被接管期间的经历不进入该居民的学习
+                if self.mode.replaced.contains(&pick.cue.agent) {
+                    continue;
+                }
                 let Some(p) = &self.pending[pick.cue.agent.0 as usize] else { continue };
                 rows.push(Experience {
                     cue: p.cue,
@@ -299,6 +303,11 @@ impl<W: Environment> Simulation for Sim<W> {
     }
 
     fn substitute(&mut self, support: Option<Support>) {
+        self.substitute = support;
+    }
+
+    fn take_over(&mut self, agent: AgentId, support: Option<Support>) {
+        self.mode.replaced.push(agent);
         self.substitute = support;
     }
 

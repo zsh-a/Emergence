@@ -4,11 +4,13 @@ pub mod batch;
 pub mod config;
 mod delivery;
 mod division;
+pub mod playtest;
 pub mod report;
 pub mod sim;
 mod society;
 pub mod staged;
 pub mod store;
+mod village;
 
 pub use config::{StudyConfig, WorldParams};
 
@@ -94,6 +96,8 @@ pub trait Simulation: Sized + Send {
     /// 冻结参数，从当前世界继续。
     fn freeze(self, epsilon: f64) -> Result<Self>;
     fn substitute(&mut self, support: Option<Self::Support>);
+    /// 从此刻起由外部规则替一名居民作选择；他的学习随之暂停。
+    fn take_over(&mut self, agent: AgentId, support: Option<Self::Support>);
     fn keep_updates(&mut self);
     fn world(&self) -> &Self::World;
     fn population(&self) -> usize;
@@ -147,6 +151,10 @@ macro_rules! with_study {
             }
             $crate::study::WorldParams::Society(_) => {
                 type $w = $crate::core::society::Society;
+                $body
+            }
+            $crate::study::WorldParams::Village(_) => {
+                type $w = $crate::core::village::Village;
                 $body
             }
         }

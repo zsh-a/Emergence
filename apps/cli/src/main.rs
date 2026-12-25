@@ -12,7 +12,7 @@ use std::process::ExitCode;
 #[command(
     name = "emergence-cli",
     version,
-    about = "Emergence 无界面实验工具，场景由配置决定（E01～E03）"
+    about = "Emergence 无界面实验工具，场景由配置决定（E01～E03、M5、C1）"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -51,6 +51,26 @@ pub enum Command {
         jobs: usize,
         #[arg(long, default_value = "runs")]
         out: PathBuf,
+    },
+    /// 模拟玩家试玩：检查会玩的是否明显胜过不动脑的
+    Playtest {
+        #[arg(long, default_value = "config/c1.toml")]
+        config: PathBuf,
+        /// 使用锁定的报告种子，默认只用调试种子
+        #[arg(long)]
+        report: bool,
+        /// 每局轮数
+        #[arg(long, default_value_t = 60)]
+        rounds: u64,
+        /// 达标所需的进餐次数
+        #[arg(long, default_value_t = 13)]
+        meals: u32,
+        /// 每个训练世界的局数，每局换一名居民
+        #[arg(long, default_value_t = 12)]
+        games: u64,
+        /// 另存 JSON 结果
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// 校验归档并逐轮重演比对
     Verify { run: PathBuf },

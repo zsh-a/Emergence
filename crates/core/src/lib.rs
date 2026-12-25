@@ -14,6 +14,7 @@ pub mod scenario;
 pub mod society;
 pub mod staged;
 pub mod tabular;
+pub mod village;
 pub mod world;
 
 pub use event::{Event, EventKind};

@@ -60,6 +60,13 @@ fn failed(e: impl std::fmt::Debug) -> PolicyError {
     PolicyError::Backend(format!("{e:?}"))
 }
 
+impl LinearSnapshot {
+    /// 进入另一个世界时清除资格迹，使新经历不更新旧世界的最后一次选择。
+    pub fn forget_traces(&mut self) {
+        self.traces.iter_mut().for_each(VecDeque::clear);
+    }
+}
+
 impl LinearSarsa {
     pub fn new(
         config: SarsaConfig,

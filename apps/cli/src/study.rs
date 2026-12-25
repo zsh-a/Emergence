@@ -1,7 +1,8 @@
 //! E02、E03 的命令实现，由配置或归档中的场景选择。
 
 use emergence_runtime::core::AgentId;
-use emergence_runtime::study::{StudyConfig, batch, report, store};
+use emergence_runtime::core::village::Village;
+use emergence_runtime::study::{StudyConfig, WorldParams, batch, playtest, report, store};
 use emergence_runtime::{Result, RuntimeError, archive, storage, with_study};
 use std::path::Path;
 use std::time::Instant;
@@ -35,6 +36,26 @@ pub fn batch(
     archive::write_atomic(&dir.join("report.md"), text.as_bytes())?;
     println!("{text}");
     println!("用时 {:.1} 秒，结果保存在 {}", started.elapsed().as_secs_f64(), dir.display());
+    Ok(())
+}
+
+pub fn playtest(
+    config: &Path,
+    locked: bool,
+    goal: playtest::Goal,
+    out: Option<&Path>,
+) -> Result<()> {
+    let config = StudyConfig::load(config)?;
+    if !matches!(config.world, WorldParams::Village(_)) {
+        return Err(RuntimeError::Config("目前只有 C1 场景可以试玩".into()));
+    }
+    let seeds = if locked { config.report_seeds() } else { config.experiment.pilot_seeds.clone() };
+    let result = playtest::run::<Village>(&config, &seeds, goal)?;
+    println!("{}", playtest::markdown(&result));
+    if let Some(path) = out {
+        storage::write_json(path, &result)?;
+        println!("结果保存在 {}", path.display());
+    }
     Ok(())
 }
 

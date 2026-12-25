@@ -26,7 +26,7 @@ fn on(v: &View, good: usize) -> bool {
 }
 
 /// 自给：缺就吃，否则去采存货较少的一种，每种最多备 5 件。
-pub fn autarky(v: &View, menu: &Menu) -> u32 {
+pub fn autarky(v: &View, _: &[u8], menu: &Menu) -> u32 {
     let scarce = if v.stock[FOOD] <= v.stock[WOOD] { FOOD } else { WOOD };
     // 已在资源点上就先采满，减少往返
     let here = [FOOD, WOOD].into_iter().find(|&g| on(v, g) && v.stock[g] < 5);
@@ -41,7 +41,7 @@ pub fn autarky(v: &View, menu: &Menu) -> u32 {
 }
 
 /// 以物易物：只采较近的一种，攒够后找人以 4 换 4；接受自己缺的一方。
-pub fn barter(v: &View, menu: &Menu) -> u32 {
+pub fn barter(v: &View, _: &[u8], menu: &Menu) -> u32 {
     let far = |g: usize| v.places[g].map_or(u32::MAX, |(_, d)| d);
     let mine = if far(FOOD) <= far(WOOD) { FOOD } else { WOOD };
     let (much, little) = if v.stock[FOOD] >= v.stock[WOOD] { (FOOD, WOOD) } else { (WOOD, FOOD) };
